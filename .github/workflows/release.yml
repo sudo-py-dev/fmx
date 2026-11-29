@@ -205,5 +205,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sed "s/@VERSION@/$VERSION/g" packaging/release-notes.md > notes.md
+          public_key=$(sed -n '2p' packaging/update-key.pub)
+          sed -e "s/@VERSION@/$VERSION/g" -e "s|@RELEASE_PUBLIC_KEY@|$public_key|g" \
+            packaging/release-notes.md > notes.md
           gh release create "$RELEASE_TAG" dist/* --verify-tag --title "FMX $VERSION" --notes-file notes.md

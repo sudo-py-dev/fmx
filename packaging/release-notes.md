@@ -33,5 +33,5 @@ their checksums. FMX's built-in updater checks the signature before installing a
 To check a file yourself with [minisign](https://jedisct1.github.io/minisign/):
 
 ```
-minisign -Vm <file> -P RWRGUcjat1hYfPTyJvzyamrOJ9OvHe2D7nxY3Pmah/5llIVcxpus8tCN
+minisign -Vm <file> -P @RELEASE_PUBLIC_KEY@
 ```
