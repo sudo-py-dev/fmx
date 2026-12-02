@@ -998,9 +998,9 @@ impl InputKind {
                 "voc", "w64", "rf64", "gsm", "adx", "oma", "aa3", "aax", "shn", "dfpwm", "sbc",
                 "msbc", "qoa", "osq", "8svx", "m4b", "mp1", "vqf", "f4v", "3g2", "mk3d", "mks",
                 "mxf", "dv", "dif", "nut", "ivf", "m2v", "m1v", "mpv", "vc1", "y4m", "ogm", "ogx",
-                "qt", "mod", "tod", "trp", "tp", "dav", "wtv", "ismv", "mj2", "str", "h264",
-                "264", "h265", "265", "hevc", "avc", "mjpeg", "mjpg", "apv", "vvc", "h266", "evc",
-                "obu", "usm", "m2t", "mpe",
+                "qt", "mod", "tod", "trp", "tp", "dav", "wtv", "ismv", "mj2", "str", "h264", "264",
+                "h265", "265", "hevc", "avc", "mjpeg", "mjpg", "apv", "vvc", "h266", "evc", "obu",
+                "usm", "m2t", "mpe",
             ],
             Self::Slides => &[
                 "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "mp4", "m4v", "mkv", "webm",
