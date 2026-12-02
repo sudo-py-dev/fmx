@@ -125,7 +125,7 @@ fn main() {
         && !shell_only
         && !(cfg!(debug_assertions) && std::env::var_os("FMX_SCREENSHOT").is_some());
     // Taken before logging starts, so only the FMX that opens a window starts a new log.
-    let primary = !single_instance || instance::acquire_for_start(restarting);
+    let mut primary = !single_instance || instance::acquire_for_start(restarting);
     diagnostics::init(
         debug || self_test,
         self_test || shell_only,
@@ -168,10 +168,14 @@ fn main() {
         (None, None, None) => instance::Request::Open(files),
     };
     if !primary {
-        match instance::forward(&request) {
-            Ok(()) => {
+        match instance::hand_over(&request) {
+            Ok(instance::Handoff::Delivered | instance::Handoff::Waiting) => {
                 tracing::info!(?request, "handed over to the running FMX");
                 return;
+            }
+            Ok(instance::Handoff::TookOver) => {
+                tracing::info!("the running FMX closed first; opening the window here");
+                primary = true;
             }
             Err(e) => tracing::warn!(error = %e, "could not reach the running FMX"),
         }
