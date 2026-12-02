@@ -30,3 +30,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local scan reports and state (invariex).
+/.invariex/
