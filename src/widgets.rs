@@ -152,9 +152,8 @@ pub fn field_clear_button(ui: &mut egui::Ui, rect: Rect, label: &str) -> Respons
     response.on_hover_text(label)
 }
 
-/// The round ⋮ button that opens an item's menu. It keeps a soft fill so it
-/// is easy to find on a card, darkens on hover, and stays pressed while its
-/// menu is open. The dots are drawn, so they are crisper than the font glyph.
+/// The round ⋮ button that opens an item's menu. Only the dots show at rest;
+/// a round fill appears on hover and stays pressed while its menu is open. The dots are drawn, so they are crisper than the font glyph.
 pub fn actions_button(ui: &mut egui::Ui, label: &str) -> Response {
     let p = theme::palette(ui);
     let side = 28.0;
@@ -170,8 +169,9 @@ pub fn actions_button(ui: &mut egui::Ui, label: &str) -> Response {
             open || response.is_pointer_button_down_on(),
             MOTION * 0.5,
         );
+        // No circle at rest: it fades in on hover and darkens while pressed.
         let fill = mix(
-            mix(p.control, p.control_hover, hover),
+            mix(Color32::TRANSPARENT, p.control_hover, hover),
             p.control_pressed,
             press,
         );
@@ -185,7 +185,7 @@ pub fn actions_button(ui: &mut egui::Ui, label: &str) -> Response {
                 Stroke::new(FOCUS_RING, p.accent.gamma_multiply(0.5)),
             );
         }
-        let color = mix(p.text_weak, p.text, hover.max(press));
+        let color = p.text;
         for dy in [-5.0, 0.0, 5.0] {
             painter.circle_filled(center + Vec2::new(0.0, dy), 1.8, color);
         }
