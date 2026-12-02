@@ -6,7 +6,7 @@
   "git": { "deploymentEnabled": { "main": true, "*": false } },
   "trailingSlash": true,
   "headers": [
-    {"source": "/assets/fonts/(.*)", "headers": [{"key":"Cache-Control","value":"public, max-age=31536000, immutable"}]},
+    {"source": "/assets/fonts/(.*)", "headers": [{"key":"Cache-Control","value":"public, max-age=2592000, stale-while-revalidate=31536000"}]},
     {"source": "/assets/(.*)\\.(png|webp)", "headers": [{"key":"Cache-Control","value":"public, max-age=86400, stale-while-revalidate=604800"}]},
     {"source": "/(.*)", "headers": [
     {"key":"X-Content-Type-Options","value":"nosniff"},
