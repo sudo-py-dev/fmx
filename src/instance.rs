@@ -106,8 +106,8 @@ pub fn acquire() -> bool {
     }
 }
 
-/// Leaves `request` for the running FMX.
-pub fn forward(request: &Request) -> io::Result<()> {
+/// Leaves `request` for the running FMX and returns where it waits.
+pub fn forward(request: &Request) -> io::Result<PathBuf> {
     let inbox = dir()
         .ok_or_else(|| io::Error::other("no data folder"))?
         .join(INBOX);
@@ -116,7 +116,63 @@ pub fn forward(request: &Request) -> io::Result<()> {
     // Written under another name first, so a half-written request is never read.
     let partial = inbox.join(format!("{name}.part"));
     fs::write(&partial, serde_json::to_vec(request)?)?;
-    fs::rename(partial, inbox.join(format!("{name}.json")))
+    let waiting = inbox.join(format!("{name}.json"));
+    fs::rename(partial, &waiting)?;
+    Ok(waiting)
+}
+
+/// How long a later start waits for the running FMX to take its request.
+const PICKUP: Duration = Duration::from_secs(5);
+/// How often a later start checks whether its request was taken.
+const PICKUP_CHECK: Duration = Duration::from_millis(50);
+
+/// What became of a request left by [`hand_over`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handoff {
+    /// The running FMX took it.
+    Delivered,
+    /// The running FMX is still there but has not taken it yet; it will.
+    Waiting,
+    /// The running FMX closed before taking it. This start now holds the
+    /// lock, has withdrawn the request, and must open the window itself.
+    TookOver,
+}
+
+/// Leaves `request` for the running FMX, then waits until it is taken. If
+/// that FMX closes first, nothing would ever read the request (or a later
+/// start would replay it unasked), so this start takes over instead.
+pub fn hand_over(request: &Request) -> io::Result<Handoff> {
+    let waiting = forward(request)?;
+    Ok(await_pickup(
+        &waiting,
+        Instant::now() + PICKUP,
+        PICKUP_CHECK,
+        acquire,
+    ))
+}
+
+fn await_pickup(
+    waiting: &Path,
+    deadline: Instant,
+    check: Duration,
+    mut acquire: impl FnMut() -> bool,
+) -> Handoff {
+    loop {
+        if !waiting.exists() {
+            return Handoff::Delivered;
+        }
+        // The lock is free only once the running FMX has exited.
+        if acquire() {
+            // This start is the only FMX now, so nobody else reads the inbox.
+            // Withdrawn here so its own watcher doesn't run the request twice.
+            let _ = fs::remove_file(waiting);
+            return Handoff::TookOver;
+        }
+        if Instant::now() >= deadline {
+            return Handoff::Waiting;
+        }
+        std::thread::sleep(check);
+    }
 }
 
 /// Watches the inbox on a background thread; merged requests arrive on the
@@ -252,6 +308,57 @@ mod tests {
             target: target.to_owned(),
             files: files.iter().map(PathBuf::from).collect(),
         }
+    }
+
+    fn waiting_request() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let waiting = dir.path().join("1-1.json");
+        fs::write(&waiting, b"\"Focus\"").unwrap();
+        (dir, waiting)
+    }
+
+    #[test]
+    fn a_request_taken_by_the_running_fmx_is_delivered() {
+        let (_dir, waiting) = waiting_request();
+        let mut checks = 0;
+        let handoff = await_pickup(
+            &waiting,
+            Instant::now() + Duration::from_secs(5),
+            Duration::ZERO,
+            || {
+                // The running FMX's watcher takes it on the second look.
+                checks += 1;
+                if checks == 2 {
+                    fs::remove_file(&waiting).unwrap();
+                }
+                false
+            },
+        );
+        assert_eq!(handoff, Handoff::Delivered);
+    }
+
+    // The running FMX made its last inbox check, then closed (freeing the
+    // lock) before this start's request arrived. Before the fix, the request
+    // stayed in the inbox with nobody to read it.
+    #[test]
+    fn a_request_left_for_a_closed_fmx_is_taken_back() {
+        let (_dir, waiting) = waiting_request();
+        let handoff = await_pickup(
+            &waiting,
+            Instant::now() + Duration::from_secs(5),
+            Duration::ZERO,
+            || true,
+        );
+        assert_eq!(handoff, Handoff::TookOver);
+        assert!(!waiting.exists(), "withdrawn, so it doesn't run twice");
+    }
+
+    #[test]
+    fn a_busy_running_fmx_keeps_the_request() {
+        let (_dir, waiting) = waiting_request();
+        let handoff = await_pickup(&waiting, Instant::now(), Duration::ZERO, || false);
+        assert_eq!(handoff, Handoff::Waiting);
+        assert!(waiting.exists());
     }
 
     #[test]

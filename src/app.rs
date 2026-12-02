@@ -529,7 +529,7 @@ impl FmxApp {
             app.requests = Some(instance::watch(cc.egui_ctx.clone()));
             // Through the inbox, so it joins the rest of a multi-file selection.
             if request != instance::Request::Focus
-                && let Err(e) = instance::forward(&request)
+                && let Err(e) = instance::forward(&request).map(drop)
             {
                 tracing::warn!(error = %e, "could not queue the start request");
                 app.handle_request(&cc.egui_ctx, request);
