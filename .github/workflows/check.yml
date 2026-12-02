@@ -9,10 +9,14 @@ on:
     paths-ignore:
       - '*.md'
       - 'assets/screenshot*.png'
+  # No path filter on PRs: ci-ok must report on every PR or docs-only PRs could
+  # never merge.
   pull_request:
-    paths-ignore:
-      - '*.md'
-      - 'assets/screenshot*.png'
+
+# A new push to a PR cancels that PR's older runs; runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -62,3 +66,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  # Single check for branch protection: passes only when every job above passed
+  # (or was skipped on purpose). The "main protection" ruleset requires it.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
