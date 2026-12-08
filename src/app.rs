@@ -768,8 +768,8 @@ impl FmxApp {
     }
 
     /// Favorite and desktop shortcut actions shared by every tool card and editor.
-    fn tool_menu(&mut self, ui: &mut egui::Ui, tool: Tool) -> bool {
-        let more = widgets::actions_button(ui, tr("shortcut.actions"));
+    fn tool_menu(&mut self, ui: &mut egui::Ui, tool: Tool, card: Option<egui::Rect>) -> bool {
+        let more = widgets::actions_button(ui, tr("shortcut.actions"), card);
         let popup = card_menu(&more).show(|ui| {
             dir::menu(ui, |ui| {
                 let favorite = self.settings.favorite_tools.contains(&tool);
@@ -1853,7 +1853,7 @@ impl FmxApp {
                                 .max_rect(menu_rect)
                                 .layout(dir::leading(Align::Center)),
                         );
-                        let menu_clicked = self.preset_menu(&mut actions, preset);
+                        let menu_clicked = self.preset_menu(&mut actions, preset, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(preset.id);
                         }
@@ -1867,8 +1867,13 @@ impl FmxApp {
     }
 
     /// Rename and delete for a preset card.
-    fn preset_menu(&mut self, ui: &mut egui::Ui, preset: &settings::Preset) -> bool {
-        let more = widgets::actions_button(ui, tr("preset.actions"));
+    fn preset_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        preset: &settings::Preset,
+        card: Option<egui::Rect>,
+    ) -> bool {
+        let more = widgets::actions_button(ui, tr("preset.actions"), card);
         #[cfg(debug_assertions)]
         if crate::devshot::wants_menu("preset_actions")
             && self
@@ -2125,7 +2130,7 @@ impl FmxApp {
                                 .max_rect(menu_rect)
                                 .layout(dir::leading(Align::Center)),
                         );
-                        let menu_clicked = self.tool_menu(&mut actions, tool);
+                        let menu_clicked = self.tool_menu(&mut actions, tool, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(tool);
                         }
@@ -2436,7 +2441,7 @@ impl FmxApp {
                 .max_rect(row)
                 .layout(dir::trailing(Align::Center)),
         );
-        self.tool_menu(&mut end, self.tool);
+        self.tool_menu(&mut end, self.tool, None);
         self.presets_button(&mut end);
         ui.vertical_centered(|ui| {
             ui.add(
