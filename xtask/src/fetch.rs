@@ -16,17 +16,17 @@ const ASSETS: [(&str, &str, &str); 3] = [
     (
         "linux64",
         "fmx-tools-linux64.tar.xz",
-        "a089994c9b0da1ae85317cc4e81ff75f39f4d6c66ee93fdbae906b4c5ea5a92f",
+        "a089994c9b0da1ae85317cc4e81ff75f39f4d6c66ee93fdbae906b4c5ea5a92f", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
     (
         "win64",
         "fmx-tools-win64.zip",
-        "109eef2f3905854ae0624af28d61d721bcd1a05cc7a5d8256a195716efa0a050",
+        "109eef2f3905854ae0624af28d61d721bcd1a05cc7a5d8256a195716efa0a050", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
     (
         "macos-universal",
         "fmx-tools-macos-universal.tar.xz",
-        "34c1d120bb80d4e4f9340ada60df3b1c8bf82cff981ca255582cfe46ab3808f6",
+        "34c1d120bb80d4e4f9340ada60df3b1c8bf82cff981ca255582cfe46ab3808f6", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
 ];
 
