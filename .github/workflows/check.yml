@@ -37,6 +37,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # The tests that run real conversions skip without an ffmpeg. Here they
+      # run against the bundled one, and fail if it is missing.
+      - name: Integration tests with the bundled ffmpeg
+        run: |
+          cargo xtask fetch-bundled target/ci-tools linux64
+          ffmpeg="$PWD/target/ci-tools/bin/ffmpeg"
+          test -x "$ffmpeg"
+          "$ffmpeg" -version | head -1
+          FMX_FFMPEG="$ffmpeg" FMX_REQUIRE_FFMPEG=1 cargo test --locked
       - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
       - run: cargo test -p xtask --locked
 
