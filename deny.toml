@@ -1,0 +1,8 @@
+# Dependency policy, checked in CI with `cargo deny check bans`.
+
+[bans]
+multiple-versions = "allow"
+deny = [
+  # chrono is unmaintained (RUSTSEC-2026-0543). Use jiff for dates and times.
+  { crate = "chrono", reason = "unmaintained, use jiff" },
+]

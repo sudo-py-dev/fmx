@@ -318,8 +318,8 @@ impl<'a> OutputAllocator<'a> {
 
 /// Sortable local capture time, with milliseconds and filesystem-safe separators.
 /// `allocate_output` also handles captures queued in the same millisecond.
-fn capture_stem(prefix: &str, at: chrono::DateTime<chrono::Local>) -> String {
-    format!("{prefix}_{}", at.format("%Y-%m-%d_%H-%M-%S%.3f"))
+fn capture_stem(prefix: &str, at: &jiff::Zoned) -> String {
+    format!("{prefix}_{}", at.strftime("%Y-%m-%d_%H-%M-%S%.3f"))
 }
 
 /// Where tools without a source file (downloads, recordings) save by default.
@@ -432,7 +432,7 @@ pub fn plan_jobs(
                 .map_or_else(|| default_dir("Pictures"), Path::to_path_buf);
             let output = allocate_output(
                 &dir,
-                &capture_stem("screenshot", chrono::Local::now()),
+                &capture_stem("screenshot", &jiff::Zoned::now()),
                 "",
                 Some(sel.options.screenshot.format.ext()),
                 claimed,
@@ -454,7 +454,7 @@ pub fn plan_jobs(
                     } else {
                         "screen_recording"
                     },
-                    chrono::Local::now(),
+                    &jiff::Zoned::now(),
                 ),
                 "",
                 Some(if audio {
@@ -647,14 +647,15 @@ mod tests {
 
     #[test]
     fn capture_names_include_time_and_handle_collisions() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-10-30T09:05:07.123+02:00")
+        let at = "2026-10-30T09:05:07.123+02:00"
+            .parse::<jiff::Timestamp>()
             .unwrap()
-            .with_timezone(&chrono::Local);
+            .to_zoned(jiff::tz::TimeZone::system());
         for prefix in ["screen_recording", "screenshot"] {
-            let stem = capture_stem(prefix, at);
+            let stem = capture_stem(prefix, &at);
             assert_eq!(
                 stem,
-                format!("{prefix}_{}", at.format("%Y-%m-%d_%H-%M-%S%.3f"))
+                format!("{prefix}_{}", at.strftime("%Y-%m-%d_%H-%M-%S%.3f"))
             );
             assert!(stem.ends_with(".123"));
             assert!(!stem.contains(':'));
@@ -668,6 +669,18 @@ mod tests {
             assert_eq!(first, dir.join(format!("{stem} (1).mp4")));
             assert_eq!(second, dir.join(format!("{stem} (2).mp4")));
         }
+    }
+
+    #[test]
+    fn capture_stem_has_a_fixed_shape() {
+        let at = "2026-10-30T09:05:07.123+02:00"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC);
+        assert_eq!(
+            capture_stem("screenshot", &at),
+            "screenshot_2026-10-30_07-05-07.123"
+        );
     }
 
     #[test]
