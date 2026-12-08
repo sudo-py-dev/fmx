@@ -896,6 +896,147 @@ fn paint_bar(ui: &egui::Ui, rect: Rect, fill: Option<Rect>, text: String) {
     }
 }
 
+/// Size of a flag in the language picker.
+pub const FLAG_SIZE: Vec2 = Vec2::new(22.0, 15.0);
+
+/// Language codes [`paint_flag`] draws a real flag for.
+#[cfg(test)]
+pub const FLAG_CODES: [&str; 6] = ["de", "en", "es", "fr", "he", "ru"];
+
+/// Draws the flag of a UI language inside `rect`, as plain shapes so it looks
+/// the same on every system (flag emoji are missing on Windows). Unknown
+/// codes get a neutral globe-colored tile. Simplified: no coats of arms.
+pub fn paint_flag(ui: &egui::Ui, rect: Rect, code: &str) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let stripes = |colors: &[Color32], vertical: bool, weights: &[f32]| {
+        let total: f32 = weights.iter().sum();
+        let mut at = 0.0;
+        for (color, weight) in colors.iter().zip(weights) {
+            let share = weight / total;
+            let part = if vertical {
+                Rect::from_min_size(
+                    rect.min + Vec2::new(rect.width() * at, 0.0),
+                    Vec2::new(rect.width() * share, rect.height()),
+                )
+            } else {
+                Rect::from_min_size(
+                    rect.min + Vec2::new(0.0, rect.height() * at),
+                    Vec2::new(rect.width(), rect.height() * share),
+                )
+            };
+            painter.rect_filled(part, 0.0, *color);
+            at += share;
+        }
+    };
+    let rgb = Color32::from_rgb;
+    match code {
+        "de" => stripes(
+            &[rgb(0, 0, 0), rgb(221, 0, 0), rgb(255, 206, 0)],
+            false,
+            &[1.0, 1.0, 1.0],
+        ),
+        "fr" => stripes(
+            &[rgb(0, 85, 164), rgb(255, 255, 255), rgb(239, 65, 53)],
+            true,
+            &[1.0, 1.0, 1.0],
+        ),
+        "es" => stripes(
+            &[rgb(170, 21, 27), rgb(241, 191, 0), rgb(170, 21, 27)],
+            false,
+            &[1.0, 2.0, 1.0],
+        ),
+        "ru" => stripes(
+            &[rgb(255, 255, 255), rgb(0, 57, 166), rgb(213, 43, 30)],
+            false,
+            &[1.0, 1.0, 1.0],
+        ),
+        "he" => {
+            let blue = rgb(0, 56, 184);
+            painter.rect_filled(rect, 0.0, Color32::WHITE);
+            let h = rect.height();
+            for y in [rect.top() + h * 0.12, rect.bottom() - h * 0.12 - h * 0.14] {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        egui::pos2(rect.left(), y),
+                        Vec2::new(rect.width(), h * 0.14),
+                    ),
+                    0.0,
+                    blue,
+                );
+            }
+            // Star of David: two triangles.
+            let c = rect.center();
+            let r = h * 0.27;
+            for sign in [-1.0f32, 1.0] {
+                let points: Vec<egui::Pos2> = (0..3)
+                    .map(|i| {
+                        let a = std::f32::consts::FRAC_PI_2 * sign
+                            + i as f32 * std::f32::consts::TAU / 3.0;
+                        c + Vec2::new(a.cos(), -a.sin()) * r
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(points, Stroke::new(1.0, blue)));
+            }
+        }
+        "en" => {
+            // Union Jack.
+            let blue = rgb(1, 33, 105);
+            let red = rgb(200, 16, 46);
+            painter.rect_filled(rect, 0.0, blue);
+            let (a, b, c, d) = (
+                rect.left_top(),
+                rect.right_top(),
+                rect.left_bottom(),
+                rect.right_bottom(),
+            );
+            let h = rect.height();
+            for (from, to) in [(a, d), (b, c)] {
+                painter.line_segment([from, to], Stroke::new(h * 0.24, Color32::WHITE));
+                painter.line_segment([from, to], Stroke::new(h * 0.1, red));
+            }
+            let mid = rect.center();
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), mid.y),
+                    egui::pos2(rect.right(), mid.y),
+                ],
+                Stroke::new(h * 0.36, Color32::WHITE),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(mid.x, rect.top()),
+                    egui::pos2(mid.x, rect.bottom()),
+                ],
+                Stroke::new(h * 0.36, Color32::WHITE),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), mid.y),
+                    egui::pos2(rect.right(), mid.y),
+                ],
+                Stroke::new(h * 0.2, red),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(mid.x, rect.top()),
+                    egui::pos2(mid.x, rect.bottom()),
+                ],
+                Stroke::new(h * 0.2, red),
+            );
+        }
+        _ => {
+            painter.rect_filled(rect, 0.0, rgb(130, 140, 160));
+        }
+    }
+    // A hairline keeps white stripes visible on a light surface.
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, Color32::from_black_alpha(48)),
+        StrokeKind::Inside,
+    );
+}
+
 /// A row of joined choices where exactly one is selected: radio buttons that
 /// read as one control, drawn like libadwaita's toggle group with a raised
 /// pill that slides to the chosen item. Returns `true` when the selection changed.
@@ -2210,4 +2351,19 @@ pub fn window_bar(ui: &mut egui::Ui, title: &str) {
             let pos = rect.center() - galley.size() / 2.0;
             ui.painter().galley(pos, galley, p.text_weak);
         });
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::FLAG_CODES;
+
+    #[test]
+    fn every_ui_language_has_a_flag() {
+        for (code, _) in crate::i18n::languages() {
+            assert!(
+                FLAG_CODES.contains(&code),
+                "language {code} has no drawn flag"
+            );
+        }
+    }
 }

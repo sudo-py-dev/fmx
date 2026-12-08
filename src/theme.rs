@@ -117,6 +117,15 @@ impl ThemeChoice {
         }
     }
 
+    /// The icon shown beside the label in Settings.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::System => crate::icons::DESKTOP,
+            Self::Light => crate::icons::SUN,
+            Self::Dark => crate::icons::MOON,
+        }
+    }
+
     pub fn preference(self) -> ThemePreference {
         match self {
             Self::System => match desktop_theme() {

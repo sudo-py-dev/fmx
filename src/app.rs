@@ -4555,7 +4555,12 @@ impl FmxApp {
                         self.language_picker(ui);
                     });
                     widgets::pref_row(ui, tr("settings.theme"), "", |ui| {
-                        let choices = ThemeChoice::ALL.map(|t| (t, t.label()));
+                        let labels = ThemeChoice::ALL.map(|t| icons::label(t.icon(), t.label()));
+                        let choices: Vec<(ThemeChoice, &str)> = ThemeChoice::ALL
+                            .iter()
+                            .zip(&labels)
+                            .map(|(t, label)| (*t, label.as_str()))
+                            .collect();
                         theme_changed |= widgets::segmented(ui, &mut self.settings.theme, &choices);
                     });
                     widgets::pref_row(ui, tr("settings.reduce_motion"), "", |ui| {
@@ -4781,18 +4786,37 @@ impl FmxApp {
                 .map_or_else(|| code.clone(), |(_, name)| (*name).to_owned()),
         };
         let mut current = self.settings.language.clone();
-        ComboBox::from_id_salt("language")
-            .selected_text(label(&current))
+        // Room for the flag before the name; the flag is painted over it.
+        let pad = "\u{2007}\u{2007}\u{2007}";
+        let place = |rect: egui::Rect| {
+            let size = widgets::FLAG_SIZE;
+            let x = if dir::is_rtl() {
+                rect.right() - 8.0 - size.x
+            } else {
+                rect.left() + 8.0
+            };
+            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - size.y / 2.0), size)
+        };
+        let shown = ComboBox::from_id_salt("language")
+            .selected_text(format!("{pad}{}", label(&current)))
             .show_ui(ui, |ui| {
                 dir::menu(ui, |ui| {
-                    ui.selectable_value(&mut current, None, label(&None));
-                    for (code, _) in &names {
-                        let choice = Some((*code).to_owned());
-                        let text = label(&choice);
-                        ui.selectable_value(&mut current, choice, text);
+                    let choices: Vec<Option<String>> = std::iter::once(None)
+                        .chain(names.iter().map(|(code, _)| Some((*code).to_owned())))
+                        .collect();
+                    for choice in choices {
+                        let text = format!("{pad}{}", label(&choice));
+                        let response = ui.selectable_value(&mut current, choice.clone(), text);
+                        flag_for(ui, place(response.rect), choice.as_deref());
                     }
                 });
             });
+        // The closed box shows the flag of the chosen language.
+        flag_for(
+            ui,
+            place(shown.response.rect),
+            self.settings.language.as_deref(),
+        );
         if current != self.settings.language {
             i18n::set_language(current.as_deref());
             self.settings.language = current;
@@ -7273,6 +7297,23 @@ fn combo<T: PartialEq + Clone>(
                 }
             });
         });
+}
+
+/// The flag of a language code, or a globe for "follow the system".
+fn flag_for(ui: &egui::Ui, rect: egui::Rect, code: Option<&str>) {
+    match code {
+        Some(code) => widgets::paint_flag(ui, rect, code),
+        None => {
+            let p = theme::palette(ui);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                icons::GLOBE,
+                egui::FontId::proportional(16.0),
+                p.text_weak,
+            );
+        }
+    }
 }
 
 /// One job of the queue as a list row: its tool's tile, what it works on,
