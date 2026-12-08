@@ -46,12 +46,32 @@ const UPDATE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Detached installers may still need their package after the new app starts.
 const INSTALLER_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// A plain `major.minor.patch` version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A `major.minor.patch` version. The running app may carry a pre-release
+/// suffix (`0.6.0-alpha.1`), which sorts before the same plain version, so an
+/// alpha is offered the matching release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
     major: u64,
     minor: u64,
     patch: u64,
+    pre: bool,
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch, !self.pre).cmp(&(
+            other.major,
+            other.minor,
+            other.patch,
+            !other.pre,
+        ))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Version {
@@ -66,12 +86,24 @@ impl Version {
             major: next()?,
             minor: next()?,
             patch: next()?,
+            pre: false,
         };
         parts.next().is_none().then_some(version)
     }
 
+    /// Parses this app's own version, which may end in `-alpha.N`, `-beta.N`
+    /// or `-rc.N`. Releases from GitHub never use this: they stay plain.
+    fn parse_own(text: &str) -> Option<Self> {
+        match text.split_once('-') {
+            Some((core, suffix)) if !suffix.is_empty() => {
+                Self::parse(core).map(|v| Self { pre: true, ..v })
+            }
+            _ => Self::parse(text),
+        }
+    }
+
     pub fn current() -> Self {
-        Self::parse(VERSION).expect("Cargo.toml has a plain version")
+        Self::parse_own(VERSION).expect("Cargo.toml has a major.minor.patch version")
     }
 }
 
@@ -730,7 +762,22 @@ mod tests {
         for bad in ["1.2", "1.2.3.4", "1.2.3-beta", "x.y.z", ""] {
             assert_eq!(Version::parse(bad), None, "{bad}");
         }
-        assert_eq!(Version::current().to_string(), VERSION);
+        assert_eq!(
+            Version::current().to_string(),
+            VERSION.split('-').next().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_pre_release_build_sorts_before_its_release() {
+        let alpha = Version::parse_own("0.6.0-alpha.1").unwrap();
+        assert!(alpha < v("0.6.0"));
+        assert!(alpha > v("0.5.9"));
+        assert!(v("0.6.1") > alpha);
+        assert_eq!(Version::parse_own("0.6.0"), Some(v("0.6.0")));
+        for bad in ["0.6-alpha", "x.y.z-alpha", "0.6.0.1-alpha", "-alpha"] {
+            assert_eq!(Version::parse_own(bad), None, "{bad}");
+        }
     }
 
     #[test]

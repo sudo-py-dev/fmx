@@ -33,6 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      core: ${{ steps.version.outputs.core }}
+      deb: ${{ steps.version.outputs.deb }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - id: version
@@ -44,6 +47,14 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # 0.6.0-alpha.1: the numeric core is for installers that need numbers
+          # only, and Debian sorts a pre-release before its release with "~".
+          echo "core=${version%%-*}" >> "$GITHUB_OUTPUT"
+          echo "deb=${version/-/\~}" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
 
   linux:
     needs: version
@@ -51,6 +62,9 @@ jobs:
     timeout-minutes: 45
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CORE_VERSION: ${{ needs.version.outputs.core }}
+      DEB_VERSION: ${{ needs.version.outputs.deb }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - name: System packages
@@ -78,7 +92,7 @@ jobs:
           cp -r target/release/fmx target/release/tools README.md LICENSE-MIT \
             LICENSE-APACHE packaging/THIRD-PARTY-NOTICES.md "out/$name/"
           tar -C out -I 'gzip -9' -cf "out/${name}.tar.gz" "$name"
-          packaging/linux/build-deb.sh "$VERSION" target/release out
+          packaging/linux/build-deb.sh "$DEB_VERSION" target/release out
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -95,6 +109,9 @@ jobs:
     timeout-minutes: 45
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CORE_VERSION: ${{ needs.version.outputs.core }}
+      DEB_VERSION: ${{ needs.version.outputs.deb }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -123,7 +140,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DBinDir=$pwd\target\release" "/DOutDir=$pwd\out" packaging\windows\fmx.iss
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppCore=$env:CORE_VERSION" "/DBinDir=$pwd\target\release" "/DOutDir=$pwd\out" packaging\windows\fmx.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
@@ -163,6 +180,9 @@ jobs:
       contents: write # only this job can create the release
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CORE_VERSION: ${{ needs.version.outputs.core }}
+      DEB_VERSION: ${{ needs.version.outputs.deb }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -208,4 +228,6 @@ jobs:
           public_key=$(sed -n '2p' packaging/update-key.pub)
           sed -e "s/@VERSION@/$VERSION/g" -e "s|@RELEASE_PUBLIC_KEY@|$public_key|g" \
             packaging/release-notes.md > notes.md
-          gh release create "$RELEASE_TAG" dist/* --verify-tag --title "FMX $VERSION" --notes-file notes.md
+          flag=""
+          if [ "$PRERELEASE" = "true" ]; then flag="--prerelease"; fi
+          gh release create "$RELEASE_TAG" dist/* --verify-tag $flag --title "FMX $VERSION" --notes-file notes.md

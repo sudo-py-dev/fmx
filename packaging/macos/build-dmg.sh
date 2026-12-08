@@ -5,6 +5,8 @@
 set -euo pipefail
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Info.plist versions are digits and dots only, so drop a pre-release suffix.
+core="${version%%-*}"
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 for target in "${targets[@]}"; do
   rustup target add "$target"
@@ -17,7 +19,7 @@ lipo -create -output "$app/Contents/MacOS/fmx" \
   target/aarch64-apple-darwin/release/fmx target/x86_64-apple-darwin/release/fmx
 cp packaging/icons/fmx.icns "$app/Contents/Resources/fmx.icns"
 cp packaging/THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
-sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+sed "s/@VERSION@/$core/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 # Bundled ffmpeg and yt-dlp go in tools/bin beside the executable, where FMX looks first.
 cargo xtask fetch-bundled "$app/Contents/MacOS/tools" macos-universal
 # Ad-hoc signature: required on Apple silicon. Not notarized (needs a paid
