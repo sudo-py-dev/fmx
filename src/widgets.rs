@@ -677,7 +677,7 @@ pub fn paint_card(painter: &egui::Painter, rect: Rect, p: &Palette, dark: bool) 
 }
 
 /// A tool card's smallest size; cards grow to fill the row evenly.
-pub const CARD_SIZE: Vec2 = Vec2::new(172.0, 104.0);
+pub const CARD_SIZE: Vec2 = Vec2::new(168.0, 76.0);
 /// The widest a tool card grows.
 pub const CARD_MAX_WIDTH: f32 = 260.0;
 
@@ -735,41 +735,48 @@ pub fn tool_card(
             );
         }
         let opacity = if unavailable { DISABLED_OPACITY } else { 1.0 };
-        let tile_x = dir::mirror_x(card, card.min.x + 14.0, 38.0);
-        let tile = Rect::from_min_size(Pos2::new(tile_x, card.min.y + 12.0), Vec2::splat(38.0));
+        // The icon sits at the start, the name (and a weak subtitle) beside it.
+        const PAD: f32 = 12.0;
+        const TILE: f32 = 34.0;
+        const GAP: f32 = 10.0;
+        let tile_x = dir::mirror_x(card, card.min.x + PAD, TILE);
+        let tile = Rect::from_min_size(
+            Pos2::new(tile_x, card.center().y - TILE / 2.0),
+            Vec2::splat(TILE),
+        );
         let dimmed = Art {
             hue: art.hue.gamma_multiply(opacity),
             ..art
         };
         paint_tile(painter, tile, dimmed, true, ui.visuals().dark_mode);
-        let text_x = card.min.x + 14.0;
+        let text_left = card.min.x + PAD + TILE + GAP;
+        let text_width = card.width() - PAD * 2.0 - TILE - GAP - 8.0;
         let title_g = elided(
             ui,
             title,
-            FontId::proportional(15.0),
+            FontId::proportional(14.5),
             p.text,
-            card.width() - 28.0,
+            text_width,
             if subtitle.is_empty() { 2 } else { 1 },
         );
-        let title_x = dir::mirror_x(card, text_x, title_g.size().x);
-        // Alone, the name sits centered below the icon.
-        let title_y = if subtitle.is_empty() {
-            (tile.max.y + card.max.y - title_g.size().y) / 2.0
-        } else {
-            tile.max.y + 9.0
-        };
-        painter.galley(Pos2::new(title_x, title_y), title_g, p.text);
-        if !subtitle.is_empty() {
-            let sub = elided(
+        let sub = (!subtitle.is_empty()).then(|| {
+            elided(
                 ui,
                 subtitle,
                 FontId::proportional(12.0),
                 p.text_weak,
-                card.width() - 28.0,
+                text_width,
                 1,
-            );
-            let sub_x = dir::mirror_x(card, text_x, sub.size().x);
-            painter.galley(Pos2::new(sub_x, tile.max.y + 29.0), sub, p.text_weak);
+            )
+        });
+        let block = title_g.size().y + sub.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
+        let top = card.center().y - block / 2.0;
+        let title_x = dir::mirror_x(card, text_left, title_g.size().x);
+        let title_h = title_g.size().y;
+        painter.galley(Pos2::new(title_x, top), title_g, p.text);
+        if let Some(sub) = sub {
+            let sub_x = dir::mirror_x(card, text_left, sub.size().x);
+            painter.galley(Pos2::new(sub_x, top + title_h + 2.0), sub, p.text_weak);
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
