@@ -24,9 +24,9 @@ const BTBN: &str =
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59";
 const BTBN_BUILD: &str = "ffmpeg-n9.0.2-39-g7adfbe40dc";
 const RIEDL: &str = "https://ffmpeg.martin-riedl.de/download/macos";
-const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26";
+const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06";
 const FFMPEG_VERSION: &str = "9.0.2";
-const YTDLP_VERSION: &str = "2026.10.26";
+const YTDLP_VERSION: &str = "2026.12.06";
 
 /// Pinned archives; bump the URL and SHA-256 together when upgrading ffmpeg.
 fn btbn_shared(platform: &str) -> Option<(String, &'static str)> {
@@ -67,22 +67,22 @@ fn ytdlp(platform: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "linux64" => (
             "yt-dlp_linux",
             "yt-dlp",
-            "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "linuxarm64" => (
             "yt-dlp_linux_aarch64",
             "yt-dlp",
-            "e87e9533e89fe5889abaa21f5114dfe7756d6aa6219b83551add04d48b18e483", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "win64" => (
             "yt-dlp.exe",
             "yt-dlp.exe",
-            "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "macos-universal" => (
             "yt-dlp_macos",
             "yt-dlp",
-            "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => return None,
     })
