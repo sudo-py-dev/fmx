@@ -171,10 +171,27 @@ impl Queue {
         self.jobs.retain(|j| !j.state.is_finished());
     }
 
-    /// Re-queues failed or cancelled jobs.
+    /// Re-queues failed or cancelled jobs. A job whose output name is now
+    /// taken on disk (a file appeared after it was queued, or a failed publish
+    /// left one) gets a fresh name, so Retry cannot hit the same collision
+    /// forever. Download jobs keep their folder and name handling.
     pub fn retry_failed(&mut self) {
+        let mut claimed: std::collections::HashSet<PathBuf> =
+            self.claimed_outputs().cloned().collect();
+        let mut allocator = crate::jobs::OutputAllocator::new(&mut claimed);
         for job in &mut self.jobs {
             if matches!(job.state, JobState::Failed(_) | JobState::Cancelled) {
+                if job.spec.tool != crate::catalog::Tool::Download && job.spec.output.exists() {
+                    let output = &job.spec.output;
+                    let dir = output.parent().unwrap_or(std::path::Path::new("."));
+                    let stem = output
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let ext = output.extension().map(|e| e.to_string_lossy().into_owned());
+                    job.spec.output =
+                        allocator.allocate(dir, &stem, "", ext.as_deref(), |p| p.exists());
+                }
                 job.state = JobState::Queued;
                 job.detail = None;
                 job.cancel.store(false, Ordering::Relaxed);
@@ -350,6 +367,37 @@ mod tests {
         assert!(matches!(queue.jobs()[0].state, JobState::Failed(_)));
         queue.retry_failed();
         assert_eq!(queue.counts().queued, 1);
+    }
+
+    #[test]
+    fn retry_picks_a_new_name_when_the_output_now_exists() {
+        let mut queue = Queue::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        queue.push(spec(dir.path(), "x"));
+        let original = queue.jobs()[0].spec.output.clone();
+        queue.jobs[0].state = JobState::Failed("exists".into());
+        std::fs::write(&original, b"someone else's file").expect("write");
+        queue.retry_failed();
+        let job = &queue.jobs()[0];
+        assert_eq!(job.state, JobState::Queued);
+        assert_ne!(job.spec.output, original);
+        assert_eq!(job.spec.output.parent(), original.parent());
+        // The other file is untouched.
+        assert_eq!(
+            std::fs::read(&original).expect("read"),
+            b"someone else's file"
+        );
+    }
+
+    #[test]
+    fn retry_keeps_the_name_when_nothing_is_in_the_way() {
+        let mut queue = Queue::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        queue.push(spec(dir.path(), "x"));
+        let original = queue.jobs()[0].spec.output.clone();
+        queue.jobs[0].state = JobState::Failed("boom".into());
+        queue.retry_failed();
+        assert_eq!(queue.jobs()[0].spec.output, original);
     }
 
     #[test]

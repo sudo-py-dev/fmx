@@ -135,13 +135,20 @@ Turn auto-check off, or hit **Check now**, in **Settings → Updates**.
 
 ## 🚀 Making a release
 
-1. Bump `version` in `Cargo.toml` (the only place - installers and the updater read it from there).
-2. Rewrite the **What's new** section at the top of `packaging/release-notes.md` for this
-   release. It becomes the release's notes on GitHub, and FMX shows it in
-   **Settings → Updates** before people update.
-3. Tag and push, with the tag matching that version:
+`main` is protected, so the release commit goes in through a pull request first and the tag
+is pushed after it is merged.
+
+1. On a branch, bump `version` in `Cargo.toml` (the only place - installers and the updater
+   read it from there) and let `Cargo.lock` follow. A pre-release uses a suffix such as
+   `0.6.0-alpha.1`; the release is then published as a GitHub pre-release.
+2. In the same branch, rewrite the **What's new** section at the top of
+   `packaging/release-notes.md` for this release. It becomes the release's notes on GitHub,
+   and FMX shows it in **Settings → Updates** before people update.
+3. Open a pull request, wait for `ci-ok`, and squash-merge it. Then tag the merged commit,
+   with the tag matching the version in `Cargo.toml`:
    ```bash
-   git tag v1.2.3 && git push origin main v1.2.3
+   git fetch origin && git checkout origin/main
+   git tag v1.2.3 && git push origin v1.2.3
    ```
 4. The [release workflow](.github/workflows/release.yml) builds on Linux, Windows and macOS.
    On Windows it also starts the real `fmx.exe` (`--self-test`, on a machine without a GPU) and

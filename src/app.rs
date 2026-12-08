@@ -270,6 +270,10 @@ pub struct FmxApp {
     input_generation: u64,
     url: String,
     toasts: Toasts,
+    /// The stored settings text when it could not be read. While it is set,
+    /// nothing is saved over the original.
+    unreadable_settings: Option<String>,
+    reset_settings_toast: Option<u64>,
     shortcut_result: Option<std::sync::mpsc::Receiver<std::io::Result<std::path::PathBuf>>>,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -363,10 +367,12 @@ impl FmxApp {
             single_instance,
         } = launch;
         icons::install(&cc.egui_ctx);
-        let mut settings: Settings = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
-            .unwrap_or_default();
+        let decoded: Option<Settings> = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY));
+        let unreadable_settings = settings::unreadable_entry(
+            cc.storage.and_then(|s| s.get_string(STORAGE_KEY)),
+            decoded.as_ref(),
+        );
+        let mut settings: Settings = decoded.unwrap_or_default();
         settings.sanitize();
         theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         #[cfg(target_os = "linux")]
@@ -403,6 +409,8 @@ impl FmxApp {
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
+            unreadable_settings,
+            reset_settings_toast: None,
             shortcut_result: None,
             show_settings: false,
             settings_tab: SettingsTab::General,
@@ -460,6 +468,14 @@ impl FmxApp {
         } else {
             if app.settings.check_updates && due {
                 app.start_update_check(&cc.egui_ctx, false);
+            }
+            if app.unreadable_settings.is_some() {
+                tracing::warn!("saved settings could not be read; keeping the original");
+                app.reset_settings_toast = Some(app.toasts.push_action(
+                    ToastKind::Error,
+                    tr("settings.unreadable"),
+                    tr("settings.reset_unreadable"),
+                ));
             }
             if let Some(report) = diagnostics::take_unseen_crash() {
                 tracing::info!(report = %report.display(), "the last run crashed");
@@ -689,7 +705,7 @@ impl FmxApp {
             return;
         }
         let presets = self.settings.presets.clone();
-        std::thread::spawn(move || shell::refresh(&presets));
+        shell::refresh_in_background(presets);
     }
 
     /// Lists the presets in the right-click menu, if it is on.
@@ -699,12 +715,17 @@ impl FmxApp {
         }
         if shell::supported() {
             let presets = self.settings.presets.clone();
-            std::thread::spawn(move || shell::refresh(&presets));
+            shell::refresh_in_background(presets);
         }
     }
 
     /// Does what a toast's button stands for.
     fn toast_action(&mut self, id: u64) {
+        if self.reset_settings_toast == Some(id) {
+            self.reset_settings_toast = None;
+            self.unreadable_settings = None;
+            return;
+        }
         if let Some(i) = self
             .deleted_presets
             .iter()
@@ -1349,8 +1370,16 @@ impl FmxApp {
                         reveal(&job.spec.output);
                     }
                 }
-                AfterDone::Shutdown => self.shutdown_at = Some(Instant::now() + SHUTDOWN_DELAY),
+                AfterDone::Shutdown if shutdown_allowed(&counts) => {
+                    self.shutdown_at = Some(Instant::now() + SHUTDOWN_DELAY);
+                }
+                AfterDone::Shutdown => {}
             }
+        }
+        // New work cancels a pending countdown; the action re-arms when the
+        // next run finishes.
+        if counts.running + counts.queued > 0 {
+            self.shutdown_at = None;
         }
         let Some(at) = self.shutdown_at else { return };
         let left = at.saturating_duration_since(Instant::now());
@@ -2443,10 +2472,14 @@ impl FmxApp {
         );
         self.tool_menu(&mut end, self.tool, None);
         self.presets_button(&mut end);
+        let full = self.tool.description();
+        let short = first_sentence(full);
         ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(self.tool.description()).color(p.text_weak)).wrap(),
-            );
+            let label = ui.add(egui::Label::new(RichText::new(short).color(p.text_weak)).wrap());
+            // The rest of the text stays one hover away.
+            if short.len() < full.len() {
+                label.on_hover_text(full);
+            }
         });
         if let Some(reason) = self.unavailable_reason(self.tool) {
             ui.add_space(4.0);
@@ -2800,7 +2833,8 @@ impl FmxApp {
                         None => (icons::CHECK_CIRCLE, p.success, self.ready_summary(), p.text),
                     };
                     ui.label(RichText::new(glyph).size(20.0).color(color));
-                    // The sentence wraps in the room the folder buttons leave.
+                    // One line in the room the folder buttons leave; the full
+                    // sentence is a tooltip when it is cut short.
                     let picker = if blocker.is_none() {
                         self.output_dir_picker_width(ui) + ui.spacing().item_spacing.x
                     } else {
@@ -2808,7 +2842,8 @@ impl FmxApp {
                     };
                     ui.scope(|ui| {
                         ui.set_max_width((ui.available_width() - picker).max(80.0));
-                        ui.add(Label::new(RichText::new(text).color(text_color)).wrap());
+                        ui.add(Label::new(RichText::new(&text).color(text_color)).truncate())
+                            .on_hover_text(&text);
                     });
                     if blocker.is_none() {
                         self.output_dir_picker(ui);
@@ -6239,6 +6274,19 @@ fn card_detail(tool: Tool) -> String {
     }
 }
 
+/// The first sentence of a tool's description, for the editor header. The
+/// full text is shown on hover. Text without a sentence break is kept whole.
+fn first_sentence(text: &str) -> &str {
+    let end = [". ", "。", "! ", "? "]
+        .iter()
+        .filter_map(|mark| text.find(mark).map(|i| i + mark.trim_end().len()))
+        .min();
+    match end {
+        Some(end) if end < text.len() => text[..end].trim_end(),
+        _ => text,
+    }
+}
+
 /// The width of each card in a grid filling the row, `gap` apart.
 fn card_width(ui: &egui::Ui, gap: f32) -> f32 {
     let available = ui.available_width();
@@ -7401,6 +7449,12 @@ fn pick_sound_file() -> Option<PathBuf> {
 }
 
 /// Powers the computer off (the user opted in and saw a countdown).
+/// Whether a finished queue may power the machine off: something succeeded,
+/// nothing failed or was cancelled, and nothing is still waiting or running.
+fn shutdown_allowed(counts: &crate::queue::Counts) -> bool {
+    counts.done > 0 && counts.failed == 0 && counts.running + counts.queued == 0
+}
+
 fn power_off() {
     let result = if cfg!(windows) {
         spawn_detached("shutdown", ["/s", "/t", "0"])
@@ -7593,12 +7647,47 @@ impl eframe::App for FmxApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(raw) = &self.unreadable_settings {
+            // Keep the original; defaults must not replace it.
+            storage.set_string(settings::UNREADABLE_KEY, raw.clone());
+            return;
+        }
         eframe::set_value(storage, STORAGE_KEY, &self.settings);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn header_description_keeps_the_first_sentence() {
+        assert_eq!(
+            first_sentence("Convert videos. Open “Output settings” for more."),
+            "Convert videos."
+        );
+        assert_eq!(first_sentence("One sentence only."), "One sentence only.");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+        assert_eq!(first_sentence(""), "");
+    }
+
+    #[test]
+    fn shutdown_needs_a_clean_finished_queue() {
+        use crate::queue::Counts;
+        let clean = Counts {
+            queued: 0,
+            running: 0,
+            done: 2,
+            failed: 0,
+        };
+        assert!(super::shutdown_allowed(&clean));
+        assert!(!super::shutdown_allowed(&Counts { failed: 1, ..clean }));
+        assert!(!super::shutdown_allowed(&Counts { queued: 1, ..clean }));
+        assert!(!super::shutdown_allowed(&Counts {
+            running: 1,
+            ..clean
+        }));
+        assert!(!super::shutdown_allowed(&Counts { done: 0, ..clean }));
+    }
+
     use super::*;
 
     #[test]
