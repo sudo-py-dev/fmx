@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  BUNDLE_TAG: tools-ffmpeg-9.0.2-ytdlp-2026.10.26
+  BUNDLE_TAG: tools-ffmpeg-9.0.2-ytdlp-2026.12.06
 
 jobs:
   build:
@@ -62,5 +62,5 @@ jobs:
           sha256sum dist/* > dist/SHA256SUMS
           gh release create "$BUNDLE_TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "FMX tools: FFmpeg 9.0.2 + yt-dlp 2026.10.26" \
+            --title "FMX tools: FFmpeg 9.0.2 + yt-dlp 2026.12.06" \
             --notes "Pinned tool bundle maintained by FMX. Inputs and checksums are recorded in xtask/src/vendor.rs."
