@@ -1,11 +1,6 @@
 # Rust build outputs, including nested crates.
 target/
 
-# Python caches.
-__pycache__/
-*.py[cod]
-.pytest_cache/
-
 # Release packaging and bundled tool outputs (root only).
 /out/
 /dist/

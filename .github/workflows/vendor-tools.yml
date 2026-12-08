@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Assemble pinned tools
-        run: python packaging/vendor-tools.py bundle ${{ matrix.platform }}
+        run: cargo xtask vendor-tools bundle ${{ matrix.platform }}
       - name: Pack Unix bundle
         if: runner.os != 'Windows'
         run: tar -C bundle -cJf "${{ matrix.artifact }}.tar.xz" .
@@ -63,4 +63,4 @@ jobs:
           gh release create "$BUNDLE_TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "FMX tools: FFmpeg 9.0.2 + yt-dlp 2026.10.26" \
-            --notes "Pinned tool bundle maintained by FMX. Inputs and checksums are recorded in packaging/vendor-tools.py."
+            --notes "Pinned tool bundle maintained by FMX. Inputs and checksums are recorded in xtask/src/vendor.rs."

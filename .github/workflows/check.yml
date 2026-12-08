@@ -37,6 +37,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
+      - run: cargo test -p xtask --locked
 
   windows:
     runs-on: windows-latest

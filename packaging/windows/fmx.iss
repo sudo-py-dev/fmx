@@ -70,7 +70,7 @@ Name: "contextmenu"; Description: "{cm:ContextMenu}"
 
 [Files]
 Source: "{#BinDir}\fmx.exe"; DestDir: "{app}"; Flags: ignoreversion
-; ffmpeg, ffprobe, yt-dlp and ffmpeg's DLLs, filled by packaging/fetch-bundled.py.
+; ffmpeg, ffprobe, yt-dlp and ffmpeg's DLLs, filled by `cargo xtask fetch-bundled`.
 Source: "{#BinDir}\tools\bin\*"; DestDir: "{app}\tools\bin"; Flags: ignoreversion
 Source: "..\icons\fmx.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion

@@ -42,5 +42,5 @@ FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 
 FMX keeps reduced, immutable copies of these programs in its own GitHub
 release assets. Exact upstream URLs and SHA-256 checksums are pinned in
-`packaging/vendor-tools.py`; release packages download only the FMX-owned,
-checksum-pinned bundle recorded in `packaging/fetch-bundled.py`.
+`xtask/src/vendor.rs`; release packages download only the FMX-owned,
+checksum-pinned bundle recorded in `xtask/src/fetch.rs`.

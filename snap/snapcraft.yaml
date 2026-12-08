@@ -31,19 +31,17 @@ parts:
       - curl
       - build-essential
       - pkg-config
-      - python3
     override-build: |
       # Install the required Rust toolchain (Rust >= 1.88 per Cargo.toml)
       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
       . "$HOME/.cargo/env"
 
       cargo build --release --locked
-      craftctl set version="$(cargo metadata --no-deps --format-version 1 \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+      craftctl set version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 
       # Install binary with its bundled tools in bin/tools beside it
       install -Dm755 target/release/fmx "$CRAFT_PART_INSTALL/bin/fmx"
-      python3 packaging/fetch-bundled.py "$CRAFT_PART_INSTALL/bin/tools" linux64
+      cargo xtask fetch-bundled "$CRAFT_PART_INSTALL/bin/tools" linux64
       install -Dm644 packaging/THIRD-PARTY-NOTICES.md \
         "$CRAFT_PART_INSTALL/usr/share/doc/fmx/THIRD-PARTY-NOTICES.md"
 

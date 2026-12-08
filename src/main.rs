@@ -51,7 +51,7 @@ const APP_ID: &str = "fmx";
 const INITIAL_SIZE: [f32; 2] = [1120.0, 760.0];
 const MIN_SIZE: [f32; 2] = [760.0, 520.0];
 
-/// The app icon for the window and taskbar (from `packaging/make-icons.py`).
+/// The app icon for the window and taskbar (from `cargo xtask make-icons`).
 fn window_icon() -> egui::IconData {
     let png = include_bytes!("../packaging/icons/fmx-256.png");
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
