@@ -48,6 +48,9 @@ const FIND_TOOLS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, K
 /// FMX's GitHub page, for the links in Settings → About.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const SIDEBAR_WIDTH: f32 = 230.0;
+/// Below this window width the sidebar shrinks to a rail of icons.
+const RAIL_BELOW: f32 = 900.0;
+const RAIL_WIDTH: f32 = 64.0;
 /// The height of the header bar's row, matched by the sidebar's title row.
 const HEADER_HEIGHT: f32 = 30.0;
 const QUEUE_HEIGHT: f32 = 180.0;
@@ -1616,7 +1619,17 @@ impl FmxApp {
 
     // ── Sidebar ─────────────────────────────────────────────────────────
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
+    fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) {
+        if rail {
+            ui.vertical_centered(|ui| {
+                widgets::icon_tile(ui, art::LOGO, 26.0, true);
+                ui.add_space(6.0);
+                self.settings_button(ui);
+            });
+            ui.add_space(10.0);
+            self.sidebar_lists(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.set_min_height(HEADER_HEIGHT);
             app_title(ui);
@@ -1641,6 +1654,11 @@ impl FmxApp {
             self.in_editor = false;
         }
         ui.add_space(10.0);
+        self.sidebar_lists(ui);
+    }
+
+    /// Favorites and the category list, full width or as icons in the rail.
+    fn sidebar_lists(&mut self, ui: &mut egui::Ui) {
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
@@ -7531,11 +7549,16 @@ impl eframe::App for FmxApp {
         // the app's name and Settings on top, and the content has no header bar:
         // an open tool is a page with its own back button. The queue makes way
         // for the tool's action bar and comes back once its jobs are added.
-        dir::start_panel("tools")
-            .resizable(true)
-            .default_size(SIDEBAR_WIDTH)
+        let rail = ui.ctx().content_rect().width() < RAIL_BELOW;
+        let panel = dir::start_panel(if rail { "tools_rail" } else { "tools" });
+        let panel = if rail {
+            panel.resizable(false).exact_size(RAIL_WIDTH)
+        } else {
+            panel.resizable(true).default_size(SIDEBAR_WIDTH)
+        };
+        panel
             .frame(bar(p.sidebar))
-            .show(ui, |ui| dir::vertical(ui, |ui| self.sidebar(ui)));
+            .show(ui, |ui| dir::vertical(ui, |ui| self.sidebar(ui, rail)));
         if !self.in_editor {
             // An empty queue is a single line.
             if self.queue.jobs().is_empty() {
