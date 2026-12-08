@@ -206,7 +206,8 @@ fn play_now(
         CompletionSound::Custom(path) => match ffmpeg {
             Some(ffmpeg) => {
                 let status = command(&ffmpeg)
-                    .args(["-v", "error", "-nostdin", "-y", "-i"])
+                    .args(["-v", "error", "-nostdin", "-y"])
+                    .args(["-protocol_whitelist", "file,pipe,crypto", "-i"])
                     .arg(path)
                     .args(["-t", &MAX_CUSTOM.as_secs().to_string(), "-ac", "2"])
                     .arg(wav.path())

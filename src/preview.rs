@@ -141,7 +141,7 @@ impl Player {
         let mut child = command(ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-re", "-ss"])
             .arg(format!("{from:.3}"))
-            .arg("-i")
+            .args(["-protocol_whitelist", "file,pipe,crypto", "-i"])
             .arg(input_url(path, None))
             .args(["-an", "-sn", "-vf"])
             .arg(format!("fps={PLAY_FPS},scale={w}:{h}"))
@@ -206,6 +206,8 @@ fn grab_frame(ffmpeg: &Path, path: &Path, time: f64) -> FrameResult {
             "error",
             "-ss",
             &format!("{time:.3}"),
+            "-protocol_whitelist",
+            "file,pipe,crypto",
             "-i",
         ])
         .arg(input_url(path, None))
