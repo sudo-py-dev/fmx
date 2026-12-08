@@ -1,27 +1,29 @@
 ## What's new
 
-**This is an alpha pre-release.** It is for testing and is not offered as an update to
-current users. Please report problems on GitHub.
-
 ### Interface
-- Smaller tool cards, so more tools fit on screen.
+- Icons on the Settings language list (a flag for each language) and on the Appearance buttons.
+- A 3-step welcome guide for new users.
+- Tool cards are wider, so German, French, Russian and Spanish names are no longer cut off.
 - The tool page header shows the first sentence of the description. Hover for the full text.
 - The action bar status is one short line.
 - In narrow windows the sidebar becomes an icon rail.
-- Tool card titles no longer run under the menu button.
+- Hebrew e-book cards show their format (EPUB, MOBI and so on).
+- A Retry button on each failed job in the queue.
 
 ### Fixes
 - "Shut down when done" no longer fires while new work is running, or after failures.
 - Settings that cannot be read are kept instead of being replaced by defaults.
 - Retry gives a job a new output name when the old one is taken.
 - Right-click menu changes no longer overlap.
+- Screen recording works with FFmpeg 9.1.
 
 ### Image presets for each format
-- Set your own quality (1–100) and maximum width for each image format with the
+- Set your own quality (1-100) and maximum width for each image format with the
   **Configure preset** button in the image tools.
 
-### Maintenance
-- yt-dlp 2026.12.06, with a weekly check for newer tool versions.
+### Security and maintenance
+- FFmpeg 9.1 and yt-dlp 2026.12.06, with a weekly check for newer tool versions.
+- FFmpeg is limited to the file, pipe and capture protocols it needs.
 - Update dependencies.
 
 ## Download
