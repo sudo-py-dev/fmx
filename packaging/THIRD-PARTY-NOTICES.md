@@ -11,9 +11,9 @@ entries below are compiled into the FMX executable itself.
 
 - Linux and Windows: shared GPL builds (programs plus the `libav*` /
   `av*.dll` libraries in `tools/`) based on
-  [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (FFmpeg 9.0.2).
+  [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (FFmpeg 9.1).
 - macOS: static `ffmpeg` from
-  [Martin Riedl's FFmpeg Build Server](https://ffmpeg.martin-riedl.de/) (FFmpeg 9.0.2).
+  [Martin Riedl's FFmpeg Build Server](https://ffmpeg.martin-riedl.de/) (FFmpeg 9.1).
 - License: GNU General Public License v3 or later, as configured by the
   build. Source code: <https://ffmpeg.org/download.html>, with build scripts
   and the exact source revisions published on the projects above.
