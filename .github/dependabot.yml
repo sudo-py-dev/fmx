@@ -12,14 +12,16 @@ updates:
       cargo:
         update-types: [minor, patch]
     ignore:
-      # epaint is vendored with right-to-left text support (see
-      # vendor/epaint/FMX-PATCH.md), so the egui family moves together, by hand.
+      # The egui family and winit come from forks with right-to-left text
+      # support (`[patch.crates-io]` in Cargo.toml), so they move together, by hand.
       - dependency-name: "egui*"
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: "eframe"
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: "epaint*"
         update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: "winit"
+        update-types: [version-update:semver-major, version-update:semver-minor, version-update:semver-patch]
     commit-message:
       prefix: chore
       include: scope

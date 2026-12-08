@@ -33,11 +33,14 @@ FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 - License: SIL Open Font License 1.1, see `assets/fonts/NotoSansHebrew-OFL.txt`
   in the FMX source repository.
 
-## epaint (built into `fmx`)
+## egui, epaint and winit forks (built into `fmx`)
 
-- egui's text and painting crate, <https://github.com/emilk/egui>, version
-  0.37.0, with right-to-left text support added by FMX
-  (`vendor/epaint` in the FMX source repository).
+- The egui family (egui, epaint, emath, ecolor, eframe, egui-winit, egui-wgpu,
+  egui_glow), version 0.37.0, from the fork at
+  <https://github.com/storytold/egui>, pinned to one revision in
+  `[patch.crates-io]` in `Cargo.toml`. It adds right-to-left text support to
+  <https://github.com/emilk/egui>. The fork needs its matching winit fork,
+  <https://github.com/storytold/winit>, also pinned there.
 - License: MIT OR Apache-2.0.
 
 FMX keeps reduced, immutable copies of these programs in its own GitHub

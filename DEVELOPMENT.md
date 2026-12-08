@@ -24,7 +24,7 @@ cargo test plays_each_built_in_sound -- --ignored
 cargo run --release -- --self-test
 ```
 
-Rust 1.89+ is required (`rust-version` in `Cargo.toml`). Building on Linux needs no extra `-dev`
+Rust 1.95+ is required (the egui fork needs it) (`rust-version` in `Cargo.toml`). Building on Linux needs no extra `-dev`
 packages (the release workflow builds on a stock Ubuntu runner).
 
 Debug builds can save a picture of the real window, to check layouts without clicking through
@@ -55,8 +55,7 @@ for the heuristic Rust review candidates (see `cargo xtask --help`).
 | `src/shell.rs`, `src/instance.rs` | The right-click menu, and handing files to the one running window |
 | `src/update.rs` | Signed self-updates |
 | `src/diagnostics.rs`, `src/sound.rs` | Logs and crash reports; the completion sound |
-| `src/i18n.rs`, `src/dir.rs`, `locales/` | Translations, and the mirrored right-to-left layout |
-| `vendor/epaint` | egui's text library with right-to-left text support ([FMX-PATCH.md](vendor/epaint/FMX-PATCH.md)) |
+| `src/i18n.rs`, `src/dir.rs`, `locales/` | Translations, and the mirrored right-to-left layout. Text order inside a string comes from the egui fork pinned in `[patch.crates-io]` in `Cargo.toml` |
 | `packaging/` | Bundled-tool fetching, installers and packages for each system |
 
 ### Adding a language
