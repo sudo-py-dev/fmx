@@ -70,7 +70,9 @@ const FILES_MIN_WIDTH: f32 = 330.0;
 const MIN_DROP_HEIGHT: f32 = 120.0;
 /// Sizes used when the panels are stacked on narrow windows.
 const STACKED_DROP_HEIGHT: f32 = 170.0;
-const STACKED_LIST_HEIGHT: f32 = 260.0;
+/// Two or three rows: the list scrolls inside, so the settings below stay near.
+const STACKED_LIST_HEIGHT: f32 = 140.0;
+const _: () = assert!(STACKED_LIST_HEIGHT <= 160.0);
 const STACKED_PREVIEW_HEIGHT: f32 = 320.0;
 /// Room left under the inline video for its timeline and controls; the
 /// options below it scroll into view.
@@ -2367,9 +2369,14 @@ impl FmxApp {
                     .id_salt("editor_stacked")
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
-                        step(ui, 1, StepState::first(input_done), title, &help, |ui| {
-                            self.input_ui(ui, false)
-                        });
+                        step(
+                            ui,
+                            1,
+                            StepState::first(input_done),
+                            title,
+                            stacked_files_help(&help, input_done),
+                            |ui| self.input_ui(ui, false),
+                        );
                         ui.add_space(12.0);
                         step(
                             ui,
@@ -5711,6 +5718,12 @@ fn step_panel(
     });
 }
 
+/// Once files are chosen the stacked editor drops the first step's
+/// explanation, so the settings below it start higher on the page.
+fn stacked_files_help(help: &str, files_chosen: bool) -> &str {
+    if files_chosen { "" } else { help }
+}
+
 /// A step's badge, title and one-line explanation.
 fn step_header(ui: &mut egui::Ui, number: usize, state: StepState, title: &str, help: &str) {
     let p = theme::palette(ui);
@@ -7582,6 +7595,12 @@ impl eframe::App for FmxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stacked_editor_keeps_settings_near_the_files() {
+        assert_eq!(stacked_files_help("Add files.", true), "");
+        assert_eq!(stacked_files_help("Add files.", false), "Add files.");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
