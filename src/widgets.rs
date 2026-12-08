@@ -469,7 +469,9 @@ pub fn nav_item(
     let width = ui.available_width();
     let reserved =
         12.0 + if art.is_some() { 30.0 } else { 0.0 } + if badge.is_some() { 44.0 } else { 12.0 };
-    let galley = elided(ui, text, font, color, width - reserved, 1);
+    // In the narrow icon rail only the icon shows, centered; the name is the tooltip.
+    let rail = art.is_some() && width < 80.0;
+    let galley = elided(ui, text, font, color, (width - reserved).max(1.0), 1);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     if ui.is_rect_visible(rect) {
@@ -499,6 +501,16 @@ pub fn nav_item(
         }
         // Laid out left to right, then mirrored for right-to-left languages.
         let mut x = rect.left() + 12.0;
+        if rail && let Some(art) = art {
+            let glyph =
+                painter.layout_no_wrap(art.glyph.to_owned(), crate::icons::fill(19.0), color);
+            painter.galley_with_override_text_color(
+                rect.center() - glyph.size() / 2.0,
+                glyph,
+                color,
+            );
+            return response.on_hover_text(text);
+        }
         if let Some(art) = art {
             let glyph =
                 painter.layout_no_wrap(art.glyph.to_owned(), crate::icons::fill(17.0), color);
