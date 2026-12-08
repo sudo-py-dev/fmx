@@ -4786,7 +4786,7 @@ impl FmxApp {
                 .map_or_else(|| code.clone(), |(_, name)| (*name).to_owned()),
         };
         let mut current = self.settings.language.clone();
-        // Room for the flag before the name; the flag is painted over it.
+        // The closed box keeps room for the flag; the open list draws its own rows.
         let pad = "\u{2007}\u{2007}\u{2007}";
         let place = |rect: egui::Rect| {
             let size = widgets::FLAG_SIZE;
@@ -4799,18 +4799,25 @@ impl FmxApp {
         };
         let shown = ComboBox::from_id_salt("language")
             .selected_text(format!("{pad}{}", label(&current)))
+            .height(320.0)
             .show_ui(ui, |ui| {
                 dir::menu(ui, |ui| {
                     let choices: Vec<Option<String>> = std::iter::once(None)
                         .chain(names.iter().map(|(code, _)| Some((*code).to_owned())))
                         .collect();
                     for choice in choices {
-                        let text = format!("{pad}{}", label(&choice));
-                        let response = ui.selectable_value(&mut current, choice.clone(), text);
-                        flag_for(ui, place(response.rect), choice.as_deref());
+                        let text = label(&choice);
+                        let selected = current == choice;
+                        if language_item(ui, choice.as_deref(), &text, selected).clicked() {
+                            current = choice;
+                        }
                     }
                 });
             });
+        #[cfg(debug_assertions)]
+        if crate::devshot::wants_menu("language") {
+            egui::Popup::open_id(ui.ctx(), shown.response.id.with("popup"));
+        }
         // The closed box shows the flag of the chosen language.
         flag_for(
             ui,
@@ -7297,6 +7304,57 @@ fn combo<T: PartialEq + Clone>(
                 }
             });
         });
+}
+
+/// One row of the language list: the flag, then the name, side by side from
+/// the start edge in either direction. Laid out by hand so the two can never
+/// overlap, whatever the direction of the name.
+fn language_item(
+    ui: &mut egui::Ui,
+    code: Option<&str>,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let pad = 8.0;
+    let flag = widgets::FLAG_SIZE;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let needed = pad + flag.x + pad + galley.size().x + pad;
+    let width = if ui.is_sizing_pass() {
+        needed
+    } else {
+        ui.available_width().max(needed)
+    };
+    let height = (galley.size().y + 10.0).max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if selected || response.hovered() || response.has_focus() {
+            let fill = if selected {
+                ui.visuals().selection.bg_fill
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            };
+            ui.painter().rect_filled(rect, 4.0, fill);
+        }
+        let rtl = dir::is_rtl();
+        let flag_x = if rtl {
+            rect.right() - pad - flag.x
+        } else {
+            rect.left() + pad
+        };
+        let flag_rect =
+            egui::Rect::from_min_size(egui::pos2(flag_x, rect.center().y - flag.y / 2.0), flag);
+        flag_for(ui, flag_rect, code);
+        let text_x = if rtl {
+            flag_x - pad - galley.size().x
+        } else {
+            flag_x + flag.x + pad
+        };
+        let pos = egui::pos2(text_x, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+    }
+    response
 }
 
 /// The flag of a language code, or a globe for "follow the system".
