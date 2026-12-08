@@ -72,7 +72,7 @@ mirrors.
 
 | Program | Source |
 |---|---|
-| **ffmpeg** + **ffprobe** | Pinned FFmpeg 9.0.2 shared build (Windows, Linux) or static build (macOS, ffmpeg only), SHA-256 verified at build time |
+| **ffmpeg** + **ffprobe** | Pinned FFmpeg 9.1 shared build (Windows, Linux) or static build (macOS, ffmpeg only), SHA-256 verified at build time |
 | **yt-dlp** | Official standalone release (no Python needed), SHA-256 verified at build time |
 
 They live in a `tools/` folder beside `fmx` (`/usr/lib/fmx` for the `.deb`), and FMX

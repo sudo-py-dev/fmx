@@ -453,14 +453,14 @@ mod tests {
     fn newest_complete_autobuild_on_the_branch_wins() {
         let releases = json!([
             {"tag_name": "latest", "assets": []},
-            btbn_release("autobuild-2099-01-02-00-00", "ffmpeg-n9.1-5-gabc123", "9.1", true),
-            btbn_release("autobuild-2099-01-01-00-00", "ffmpeg-n9.0.3-12-gdef456", "9.0", false),
-            btbn_release("autobuild-2098-12-01-00-00", "ffmpeg-n9.0.2-39-g7adfbe40dc", "9.0", true),
+            btbn_release("autobuild-2099-01-02-00-00", "ffmpeg-n9.2-5-gabc123", "9.2", true),
+            btbn_release("autobuild-2099-01-01-00-00", "ffmpeg-n9.1.1-12-gdef456", "9.1", false),
+            btbn_release("autobuild-2098-12-01-00-00", "ffmpeg-n9.1-12-g79619c55e3", "9.1", true),
         ]);
-        let b = parse_btbn(&releases, "9.0").unwrap();
+        let b = parse_btbn(&releases, "9.1").unwrap();
         assert_eq!(b.tag, "autobuild-2098-12-01-00-00");
-        assert_eq!(b.version, "9.0.2");
-        let out = set_btbn(VENDOR, &b, "9.0").unwrap();
+        assert_eq!(b.version, "9.1");
+        let out = set_btbn(VENDOR, &b, "9.1").unwrap();
         assert_eq!(out.matches(&"b".repeat(64)).count(), 3);
         assert_eq!(out.lines().count(), VENDOR.lines().count());
         assert!(parse_btbn(&releases, "8.1").is_none());
