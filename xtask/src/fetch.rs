@@ -9,24 +9,24 @@ use std::io;
 use std::path::Path;
 
 const BUNDLE: &str =
-    "https://github.com/sudo-py-dev/fmx/releases/download/tools-ffmpeg-9.0.2-ytdlp-2026.12.06";
+    "https://github.com/sudo-py-dev/fmx/releases/download/tools-ffmpeg-9.1-ytdlp-2026.12.06";
 
 /// (platform, asset name, SHA-256).
 const ASSETS: [(&str, &str, &str); 3] = [
     (
         "linux64",
         "fmx-tools-linux64.tar.xz",
-        "0e000c2dce9801873e2661cd15a89c03a9c8d7cd5f603e4cedff63edb7aa6ac7", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+        "3cc12ef5a0694658f4442dadc3cf2806518853c8d4192f3cab792105ff8f3d49", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
     (
         "win64",
         "fmx-tools-win64.zip",
-        "9baf02ed3148e9e6d4bba3ff2c432fc5427964171443def3b946a3998ce079d4", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+        "34e1809e73442db5e7525c8082337f34491b307919b4f8ebb8b3e354404d8269", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
     (
         "macos-universal",
         "fmx-tools-macos-universal.tar.xz",
-        "53be085eada0abf950a0f7996371ca919b53b373a60fd0fe876122b645b1b4a1", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+        "4f2cb97136949a2b11432fe0080f59789cdd2aff845c98bdec6906351410997f", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
     ),
 ];
 
