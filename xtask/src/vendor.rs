@@ -21,8 +21,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 const BTBN: &str =
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-29-19-17";
-const BTBN_BUILD: &str = "ffmpeg-n9.0.2-37-gae19868753";
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59";
+const BTBN_BUILD: &str = "ffmpeg-n9.0.2-39-g7adfbe40dc";
 const RIEDL: &str = "https://ffmpeg.martin-riedl.de/download/macos";
 const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26";
 const FFMPEG_VERSION: &str = "9.0.2";
@@ -33,15 +33,15 @@ fn btbn_shared(platform: &str) -> Option<(String, &'static str)> {
     let (suffix, sha) = match platform {
         "linux64" => (
             "linux64-gpl-shared-9.0.tar.xz",
-            "9ada35cc8b27dd2181046f44351236742e2b71fa47b1599241192507d627ca83", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "90a42a7d9689c031beacc3d03b139fd8243351d616988e8a74188df949fe5d08", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "linuxarm64" => (
             "linuxarm64-gpl-shared-9.0.tar.xz",
-            "6fd63d0e7a1340d09c985bc70ba754a6e936b5de99ea00e587c41ddb70a68c9c", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "d0a01c8a3c2e31f8613b42c2f7190869e2b87bb3044748702ec4fef71c0bd1b9", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "win64" => (
             "win64-gpl-shared-9.0.zip",
-            "6cc0927ed9ed1c97cc5286dbabc5aea376de456b7d117036392db7fd0a2c4f0b", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => return None,
     };
