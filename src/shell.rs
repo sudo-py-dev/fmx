@@ -292,10 +292,23 @@ fn signature(exe: &Path, presets: &[Preset]) -> String {
     )
 }
 
+/// Menu changes remove and recreate files, so they never overlap.
+static MENU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_menu() -> std::sync::MutexGuard<'static, ()> {
+    // A panic in one change must not block every later one.
+    MENU_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Adds (or rewrites) the menu entries for this executable, with `presets`.
 pub fn register(presets: &[Preset]) -> io::Result<()> {
+    let _guard = lock_menu();
+    register_locked(presets)
+}
+
+fn register_locked(presets: &[Preset]) -> io::Result<()> {
     let exe = std::env::current_exe()?;
-    unregister()?;
+    unregister_locked()?;
     let written = platform::register(&exe, presets)?;
     let marker = marker_path().ok_or_else(|| io::Error::other("no data folder"))?;
     fs::create_dir_all(marker.parent().expect("marker has a folder"))?;
@@ -310,6 +323,11 @@ pub fn register(presets: &[Preset]) -> io::Result<()> {
 
 /// Removes the menu entries.
 pub fn unregister() -> io::Result<()> {
+    let _guard = lock_menu();
+    unregister_locked()
+}
+
+fn unregister_locked() -> io::Result<()> {
     let Some(marker) = marker_path() else {
         return Ok(());
     };
@@ -325,9 +343,56 @@ pub fn unregister() -> io::Result<()> {
     Ok(())
 }
 
+/// The newest request waiting, and whether a worker is already draining.
+struct Latest<T>(std::sync::Mutex<(Option<T>, bool)>);
+
+impl<T: Send + 'static> Latest<T> {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new((None, false)))
+    }
+
+    /// Runs `apply` on one background worker. Requests made while it runs are
+    /// merged: only the newest value is applied afterwards.
+    fn submit(&'static self, value: T, apply: impl Fn(T) + Send + 'static) {
+        {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = Some(value);
+            if state.1 {
+                return;
+            }
+            state.1 = true;
+        }
+        std::thread::spawn(move || {
+            loop {
+                let next = {
+                    let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.0.take() {
+                        Some(value) => value,
+                        None => {
+                            state.1 = false;
+                            return;
+                        }
+                    }
+                };
+                apply(next);
+            }
+        });
+    }
+}
+
+static PENDING: Latest<Vec<Preset>> = Latest::new();
+
+/// Asks for a refresh on the background worker; see [`Latest::submit`].
+pub fn refresh_in_background(presets: Vec<Preset>) {
+    PENDING.submit(presets, |presets| refresh(&presets));
+}
+
 /// Rewrites the entries if FMX moved, was updated, speaks another language,
 /// or the presets changed.
 pub fn refresh(presets: &[Preset]) {
+    let _guard = lock_menu();
+    // The marker is read under the lock, so a menu switched off a moment ago
+    // is not brought back by a refresh that was already waiting.
     let (Some(marker), Ok(exe)) = (marker_path(), std::env::current_exe()) else {
         return;
     };
@@ -335,7 +400,7 @@ pub fn refresh(presets: &[Preset]) {
         return;
     }
     if MenuMarker::read(&marker).map(|m| m.signature) != Some(signature(&exe, presets))
-        && let Err(e) = register(presets)
+        && let Err(e) = register_locked(presets)
     {
         tracing::warn!(error = %e, "could not update the right-click menu");
     }
@@ -694,5 +759,45 @@ mod tests {
         for ext in GROUPS.iter().flat_map(|g| g.extensions) {
             assert!(seen.insert(ext), ".{ext} is in two menus");
         }
+    }
+}
+
+#[cfg(test)]
+mod latest_tests {
+    use super::Latest;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    #[test]
+    fn requests_made_while_busy_collapse_to_the_newest() {
+        static LATEST: Latest<u32> = Latest::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let sink = seen.clone();
+        let apply = move |n: u32| {
+            if n == 1 {
+                started_tx.send(()).expect("send");
+                go_rx.lock().expect("lock").recv().expect("go");
+            }
+            sink.lock().expect("lock").push(n);
+        };
+        let apply = Arc::new(apply);
+        let a = apply.clone();
+        LATEST.submit(1, move |n| a(n));
+        started_rx.recv().expect("first started");
+        // The worker is busy with 1: 2 and 3 arrive meanwhile.
+        let b = apply.clone();
+        LATEST.submit(2, move |n| b(n));
+        let c = apply.clone();
+        LATEST.submit(3, move |n| c(n));
+        go_tx.send(()).expect("release");
+        for _ in 0..200 {
+            if seen.lock().expect("lock").len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*seen.lock().expect("lock"), vec![1, 3]);
     }
 }

@@ -689,7 +689,7 @@ impl FmxApp {
             return;
         }
         let presets = self.settings.presets.clone();
-        std::thread::spawn(move || shell::refresh(&presets));
+        shell::refresh_in_background(presets);
     }
 
     /// Lists the presets in the right-click menu, if it is on.
@@ -699,7 +699,7 @@ impl FmxApp {
         }
         if shell::supported() {
             let presets = self.settings.presets.clone();
-            std::thread::spawn(move || shell::refresh(&presets));
+            shell::refresh_in_background(presets);
         }
     }
 
