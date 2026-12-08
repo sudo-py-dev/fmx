@@ -71,7 +71,8 @@ fn decode_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Result<DynamicImage, ImageE
     let mut url = std::ffi::OsString::from("file:");
     url.push(path.as_os_str());
     let mut child = crate::process::command(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(["-protocol_whitelist", "file,pipe,crypto", "-i"])
         .arg(url)
         .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
         .stdout(std::process::Stdio::piped())
