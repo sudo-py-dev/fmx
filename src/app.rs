@@ -494,7 +494,7 @@ impl FmxApp {
                 app.search = query;
             }
             if let Ok(step) = std::env::var("FMX_SCREENSHOT_WELCOME") {
-                app.welcome_step = Some(step.parse::<usize>().unwrap_or(0).min(3));
+                app.welcome_step = Some(step.parse::<usize>().unwrap_or(0).min(2));
             }
             if let Some(downloaded) = crate::devshot::wants_update() {
                 let release = update::Release::sample();
@@ -5322,7 +5322,7 @@ enum WelcomeAction {
 /// A clamped welcome page with a scrollable body and persistent navigation.
 /// Uses standard modal/focus behavior and the app's direction-aware controls.
 /// How many pages the welcome guide has.
-const WELCOME_PAGES: usize = 4;
+const WELCOME_PAGES: usize = 3;
 
 /// `shell_offer` is the right-click menu switch shown on the last page, if
 /// the menu is still to be offered.
@@ -5336,11 +5336,6 @@ fn welcome_dialog(
             "welcome.choose_title",
             "welcome.choose_body",
             icons::SLIDERS,
-        ),
-        (
-            "welcome.files_title",
-            "welcome.files_body",
-            icons::FILE_PLUS,
         ),
         ("welcome.start_title", "welcome.start_body", icons::PLAY),
         (
