@@ -273,6 +273,8 @@ pub struct FmxApp {
     input_generation: u64,
     url: String,
     toasts: Toasts,
+    /// The last title sent to the operating system window.
+    os_title: String,
     /// The stored settings text when it could not be read. While it is set,
     /// nothing is saved over the original.
     unreadable_settings: Option<String>,
@@ -412,6 +414,7 @@ impl FmxApp {
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
+            os_title: String::new(),
             unreadable_settings,
             reset_settings_toast: None,
             shortcut_result: None,
@@ -2877,6 +2880,20 @@ impl FmxApp {
             Tool::Screenshot => (icons::CAMERA, tr("action.take_screenshot")),
             Tool::Download => (icons::DOWNLOAD, tr("action.download")),
             _ => (icons::LIST_PLUS, tr("action.enqueue")),
+        }
+    }
+
+    /// What the window bar shows: the open tool, search results, Favorites or
+    /// the category. Empty only if there is nothing better than the app name.
+    fn page_title(&self) -> String {
+        if self.in_editor {
+            self.tool_title()
+        } else if !self.search.trim().is_empty() {
+            tr("grid.results").to_owned()
+        } else if self.show_favorites {
+            tr("favorites.title").to_owned()
+        } else {
+            self.category.label().to_owned()
         }
     }
 
@@ -7538,7 +7555,25 @@ impl eframe::App for FmxApp {
         self.poll_details();
         let p = theme::palette(ui);
 
-        widgets::window_bar(ui);
+        let page = self.page_title();
+        let os_title = if page.is_empty() {
+            tr("app.name").to_owned()
+        } else {
+            format!("{page} - {}", tr("app.name"))
+        };
+        if self.os_title != os_title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(os_title.clone()));
+            self.os_title = os_title;
+        }
+        widgets::window_bar(
+            ui,
+            if page.is_empty() {
+                tr("app.name")
+            } else {
+                &page
+            },
+        );
 
         let bar = |fill| {
             egui::Frame::new()

@@ -2074,7 +2074,8 @@ mod tool_grid_bounds_tests {
 }
 
 /// Custom window chrome, mirrored with the active language.
-pub fn window_bar(ui: &mut egui::Ui) {
+/// The window bar; `title` is the current page (the sidebar already names the app).
+pub fn window_bar(ui: &mut egui::Ui, title: &str) {
     let p = theme::palette(ui);
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if !maximized {
@@ -2202,12 +2203,11 @@ pub fn window_bar(ui: &mut egui::Ui) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             });
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                crate::i18n::tr("app.name"),
-                FontId::proportional(13.0),
-                p.text_weak,
-            );
+            // Centered, but never wider than the room between the window
+            // buttons (three 32 px buttons and gaps, mirrored on both sides).
+            let room = (rect.width() - 2.0 * 124.0).max(40.0);
+            let galley = elided(ui, title, FontId::proportional(13.0), p.text_weak, room, 1);
+            let pos = rect.center() - galley.size() / 2.0;
+            ui.painter().galley(pos, galley, p.text_weak);
         });
 }
