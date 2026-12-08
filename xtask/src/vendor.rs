@@ -33,15 +33,15 @@ fn btbn_shared(platform: &str) -> Option<(String, &'static str)> {
     let (suffix, sha) = match platform {
         "linux64" => (
             "linux64-gpl-shared-9.0.tar.xz",
-            "9ada35cc8b27dd2181046f44351236742e2b71fa47b1599241192507d627ca83",
+            "9ada35cc8b27dd2181046f44351236742e2b71fa47b1599241192507d627ca83", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "linuxarm64" => (
             "linuxarm64-gpl-shared-9.0.tar.xz",
-            "6fd63d0e7a1340d09c985bc70ba754a6e936b5de99ea00e587c41ddb70a68c9c",
+            "6fd63d0e7a1340d09c985bc70ba754a6e936b5de99ea00e587c41ddb70a68c9c", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "win64" => (
             "win64-gpl-shared-9.0.zip",
-            "6cc0927ed9ed1c97cc5286dbabc5aea376de456b7d117036392db7fd0a2c4f0b",
+            "6cc0927ed9ed1c97cc5286dbabc5aea376de456b7d117036392db7fd0a2c4f0b", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => return None,
     };
@@ -52,11 +52,11 @@ fn macos_ffmpeg(arch: &str) -> (String, &'static str) {
     match arch {
         "x64" => (
             format!("{RIEDL}/amd64/1789931006_9.0.2/ffmpeg.zip"),
-            "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4",
+            "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => (
             format!("{RIEDL}/arm64/1789931890_9.0.2/ffmpeg.zip"),
-            "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
+            "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
     }
 }
@@ -67,22 +67,22 @@ fn ytdlp(platform: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "linux64" => (
             "yt-dlp_linux",
             "yt-dlp",
-            "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795",
+            "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "linuxarm64" => (
             "yt-dlp_linux_aarch64",
             "yt-dlp",
-            "e87e9533e89fe5889abaa21f5114dfe7756d6aa6219b83551add04d48b18e483",
+            "e87e9533e89fe5889abaa21f5114dfe7756d6aa6219b83551add04d48b18e483", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "win64" => (
             "yt-dlp.exe",
             "yt-dlp.exe",
-            "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d",
+            "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "macos-universal" => (
             "yt-dlp_macos",
             "yt-dlp",
-            "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa",
+            "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => return None,
     })
