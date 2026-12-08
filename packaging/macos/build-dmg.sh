@@ -4,8 +4,7 @@
 # Writes dist/fmx-<version>-macos-universal.dmg.
 set -euo pipefail
 
-version=$(cargo metadata --no-deps --format-version 1 \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 for target in "${targets[@]}"; do
   rustup target add "$target"
@@ -20,7 +19,7 @@ cp packaging/icons/fmx.icns "$app/Contents/Resources/fmx.icns"
 cp packaging/THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 # Bundled ffmpeg and yt-dlp go in tools/bin beside the executable, where FMX looks first.
-python3 packaging/fetch-bundled.py "$app/Contents/MacOS/tools" macos-universal
+cargo xtask fetch-bundled "$app/Contents/MacOS/tools" macos-universal
 # Ad-hoc signature: required on Apple silicon. Not notarized (needs a paid
 # Apple developer ID), so the first launch needs right-click → Open.
 codesign --force --deep --sign - "$app"

@@ -70,7 +70,7 @@ jobs:
           FMX_LOG: info
         run: timeout 60s xvfb-run -a env -u WAYLAND_DISPLAY target/release/fmx --self-test
       - name: Bundle ffmpeg, ffprobe and yt-dlp
-        run: python3 packaging/fetch-bundled.py target/release/tools linux64
+        run: cargo xtask fetch-bundled target/release/tools linux64
       - name: Package
         run: |
           name="fmx-${VERSION}-linux-x86_64"
@@ -105,7 +105,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Bundle ffmpeg, ffprobe and yt-dlp
-        run: python packaging/fetch-bundled.py target/release/tools win64
+        run: cargo xtask fetch-bundled target/release/tools win64
       # The runner has no GPU, like many PCs where OpenGL apps fail to start.
       - name: Smoke test (opens and draws; right-click menu)
         shell: pwsh
@@ -175,14 +175,14 @@ jobs:
         run: cargo install rsign2 --locked --version 0.6.7
       - name: Record package sizes
         run: |
-          python3 - <<'PYTHON'
-          import os
-          from pathlib import Path
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("| Package | MiB |\n| --- | ---: |\n")
-              for path in sorted(Path("dist").iterdir()):
-                  summary.write(f"| {path.name} | {path.stat().st_size / 2**20:.2f} |\n")
-          PYTHON
+          {
+            echo "| Package | MiB |"
+            echo "| --- | ---: |"
+            for path in dist/*; do
+              size=$(wc -c < "$path")
+              printf '| %s | %s |\n' "$(basename "$path")" "$(awk -v b="$size" 'BEGIN { printf "%.2f", b / 1048576 }')"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Sign and verify every file
         env:
           SIGNING_KEY: ${{ secrets.FMX_SIGNING_KEY }}

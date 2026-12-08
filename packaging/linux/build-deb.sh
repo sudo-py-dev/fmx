@@ -4,7 +4,7 @@
 #
 # Installs fmx to /usr/bin with a menu entry, icons, and the bundled tools
 # (ffmpeg, ffprobe, yt-dlp and ffmpeg's libraries) at /usr/lib/fmx, so the
-# package works offline. <bin-dir>/tools is used when fetch-bundled.py
+# package works offline. <bin-dir>/tools is used when `cargo xtask fetch-bundled`
 # already filled it; otherwise the tools are downloaded here.
 set -eu
 
@@ -22,7 +22,7 @@ install -dm755 "$root/usr/lib/fmx"
 if [ -x "$bin/tools/bin/ffmpeg" ] && [ -x "$bin/tools/bin/yt-dlp" ]; then
     cp -r "$bin/tools/bin" "$bin/tools/lib" "$root/usr/lib/fmx/"
 else
-    python3 "$repo/packaging/fetch-bundled.py" "$root/usr/lib/fmx" linux64
+    (cd "$repo" && cargo xtask fetch-bundled "$root/usr/lib/fmx" linux64)
 fi
 
 # ── Binaries, desktop entry, icons ───────────────────────────────────────────

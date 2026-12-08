@@ -1,3 +1,7 @@
+# `cargo xtask <task>` runs the repository's developer and packaging tasks.
+[alias]
+xtask = "run --quiet --locked --package xtask --"
+
 # Statically link the MSVC C runtime on Windows so the released fmx.exe
 # does not depend on VCRUNTIME140.dll being installed on the user's machine.
 # Without this flag, users without the Visual C++ Redistributable installed

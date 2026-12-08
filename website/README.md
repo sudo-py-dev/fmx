@@ -15,7 +15,7 @@ Edit `static/index.html`, `static/style.css`, `static/app.js`, and `static/trans
 ## Preview
 
 ```sh
-python3 -m http.server 8080 --directory dist
+npx --yes serve dist -l 8080
 ```
 
 Open http://localhost:8080.

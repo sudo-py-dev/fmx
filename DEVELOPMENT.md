@@ -6,7 +6,7 @@ Notes for building, testing and releasing FMX. For using the app, see the [READM
 
 ```bash
 # Fetch the same ffmpeg, ffprobe and yt-dlp a release ships, beside the dev binary
-python3 packaging/fetch-bundled.py target/release/tools
+cargo xtask fetch-bundled target/release/tools
 
 # Run in development mode
 cargo run --release
@@ -33,9 +33,9 @@ Settings, the editor, a menu and so on).
 
 ### Fast UI audit
 
-Run `python3 packaging/audit-ui.py` from the repository (or pass its path).
-Add `--json /tmp/fmx-ui-audit.json` to save a structured report. The script
-uses only Python's standard library and reads source without changing it.
+Run `cargo xtask audit-ui` from the repository (or pass its path).
+Add `--json /tmp/fmx-ui-audit.json` to save a structured report. The task
+is written in Rust (the `xtask` crate) and reads source without changing it.
 It balances Rust calls while skipping comments and string contents, inventories
 tool variants, and checks common RTL, icon-label, dialog-position and size
 patterns. Across translations it checks missing and duplicate keys, empty values,
@@ -43,7 +43,8 @@ and placeholder counts. Confirm each design warning in its UI context; this is
 not a Rust parser or a guarantee of accessibility or GNOME compliance.
 Only definite translation errors cause a nonzero exit code; review warnings do not.
 
-Run `python3 packaging/test_audit_ui.py` to check the scanner itself.
+Run `cargo test -p xtask` to check the scanner itself, and `cargo xtask audit-rust`
+for the heuristic Rust review candidates (see `cargo xtask --help`).
 
 ### Project layout
 
@@ -84,9 +85,9 @@ programs. Licenses are listed in
 The reduced archives are immutable assets on the FMX repository's `tools-*`
 releases, keeping large binaries out of Git history. Normal releases download
 only those FMX-owned assets. To update them, change the pinned versions, URLs
-and SHA-256 hashes in `packaging/vendor-tools.py`, change `BUNDLE_TAG` in
+and SHA-256 hashes in `xtask/src/vendor.rs`, change `BUNDLE_TAG` in
 `.github/workflows/vendor-tools.yml`, run **Build owned tool bundle** manually,
-then copy the new asset hashes into `packaging/fetch-bundled.py`.
+then copy the new asset hashes into `xtask/src/fetch.rs`.
 
 Optional system programs that unlock extra tools when found next to the app or on `PATH`
 (they are large desktop suites, so FMX uses your installed copy instead of bundling them):
