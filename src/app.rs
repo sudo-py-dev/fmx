@@ -1681,18 +1681,18 @@ impl FmxApp {
                         glyph: icons::STAR,
                         hue: art::hue::AMBER,
                     },
-                    40.0,
+                    32.0,
                     true,
                 );
                 ui.label(RichText::new(tr("favorites.title")).heading().strong());
             } else {
-                widgets::icon_tile(ui, art::category(self.category), 40.0, true);
+                widgets::icon_tile(ui, art::category(self.category), 32.0, true);
                 ui.add_space(4.0);
                 ui.label(RichText::new(self.category.label()).heading().strong());
             }
         });
         if !searching && !self.show_favorites {
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             ui.add(
                 Label::new(
                     RichText::new(self.category.description()).color(theme::palette(ui).text_weak),
@@ -1700,7 +1700,7 @@ impl FmxApp {
                 .wrap(),
             );
         }
-        ui.add_space(16.0);
+        ui.add_space(10.0);
     }
 
     fn tool_grid(&mut self, ui: &mut egui::Ui) {
