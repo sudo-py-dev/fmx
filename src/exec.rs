@@ -1584,10 +1584,19 @@ mod e2e {
             return None;
         };
         let toolbox = Toolbox::detect(Some(Path::new(&path)));
-        assert!(
-            !required || toolbox.get(External::Ffmpeg).is_some(),
-            "FMX_REQUIRE_FFMPEG is set but {path:?} is not a usable ffmpeg"
-        );
+        if required {
+            // Being found is not enough: it has to run.
+            let runs = toolbox.get(External::Ffmpeg).is_some_and(|ffmpeg| {
+                Command::new(ffmpeg)
+                    .arg("-version")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            });
+            assert!(
+                runs,
+                "FMX_REQUIRE_FFMPEG is set but {path:?} is not a usable ffmpeg"
+            );
+        }
         Some(toolbox)
     }
 
