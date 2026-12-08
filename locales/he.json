@@ -563,6 +563,8 @@
   "settings.debug_short": "שמירת מידע מפורט לצורך אבחון תקלות.",
   "settings.open_logs": "פתיחת תיקיית היומנים",
   "crash.last_time": "FMX נסגר באופן לא צפוי בפעם הקודמת. דוח נשמר בתיקיית היומנים (הגדרות → כללי).",
+  "settings.unreadable": "FMX לא הצליח לקרוא את ההגדרות השמורות. המקור נשמר, ושום דבר לא יישמר עד שתאפס אותן.",
+  "settings.reset_unreadable": "איפוס הגדרות",
   "shell.menu": "המרה עם FMX",
   "shell.open": "פתיחה ב-FMX",
   "shell.to": "ל-{format}",

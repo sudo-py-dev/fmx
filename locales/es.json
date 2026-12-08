@@ -563,6 +563,8 @@
   "settings.debug_short": "Guarda un registro detallado para informar de problemas.",
   "settings.open_logs": "Abrir carpeta de registros",
   "crash.last_time": "FMX se cerró inesperadamente la última vez. Se guardó un informe en la carpeta de registros (Ajustes → General).",
+  "settings.unreadable": "FMX no pudo leer tus ajustes guardados. Se conservó el original y no se guardará nada hasta que los restablezcas.",
+  "settings.reset_unreadable": "Restablecer ajustes",
   "shell.menu": "Convertir con FMX",
   "shell.open": "Abrir en FMX",
   "shell.to": "A {format}",

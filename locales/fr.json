@@ -563,6 +563,8 @@
   "settings.debug_short": "Garde un journal détaillé pour signaler un problème.",
   "settings.open_logs": "Ouvrir le dossier des journaux",
   "crash.last_time": "FMX s'est fermé de façon inattendue la dernière fois. Un rapport a été enregistré dans le dossier des journaux (Paramètres → Général).",
+  "settings.unreadable": "FMX n'a pas pu lire vos paramètres enregistrés. L'original est conservé et rien ne sera enregistré tant que vous ne les aurez pas réinitialisés.",
+  "settings.reset_unreadable": "Réinitialiser les paramètres",
   "shell.menu": "Convertir avec FMX",
   "shell.open": "Ouvrir dans FMX",
   "shell.to": "En {format}",
