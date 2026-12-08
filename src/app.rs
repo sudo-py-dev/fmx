@@ -2443,10 +2443,14 @@ impl FmxApp {
         );
         self.tool_menu(&mut end, self.tool, None);
         self.presets_button(&mut end);
+        let full = self.tool.description();
+        let short = first_sentence(full);
         ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(self.tool.description()).color(p.text_weak)).wrap(),
-            );
+            let label = ui.add(egui::Label::new(RichText::new(short).color(p.text_weak)).wrap());
+            // The rest of the text stays one hover away.
+            if short.len() < full.len() {
+                label.on_hover_text(full);
+            }
         });
         if let Some(reason) = self.unavailable_reason(self.tool) {
             ui.add_space(4.0);
@@ -6239,6 +6243,19 @@ fn card_detail(tool: Tool) -> String {
     }
 }
 
+/// The first sentence of a tool's description, for the editor header. The
+/// full text is shown on hover. Text without a sentence break is kept whole.
+fn first_sentence(text: &str) -> &str {
+    let end = [". ", "。", "! ", "? "]
+        .iter()
+        .filter_map(|mark| text.find(mark).map(|i| i + mark.trim_end().len()))
+        .min();
+    match end {
+        Some(end) if end < text.len() => text[..end].trim_end(),
+        _ => text,
+    }
+}
+
 /// The width of each card in a grid filling the row, `gap` apart.
 fn card_width(ui: &egui::Ui, gap: f32) -> f32 {
     let available = ui.available_width();
@@ -7599,6 +7616,17 @@ impl eframe::App for FmxApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn header_description_keeps_the_first_sentence() {
+        assert_eq!(
+            first_sentence("Convert videos. Open “Output settings” for more."),
+            "Convert videos."
+        );
+        assert_eq!(first_sentence("One sentence only."), "One sentence only.");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+        assert_eq!(first_sentence(""), "");
+    }
+
     use super::*;
 
     #[test]
