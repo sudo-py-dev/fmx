@@ -1574,8 +1574,30 @@ mod e2e {
         assert_eq!(std::fs::read(&fx.audio).unwrap(), original);
     }
 
+    /// The ffmpeg the integration tests use, from `FMX_FFMPEG`. Without it they
+    /// skip, unless `FMX_REQUIRE_FFMPEG` is set (CI does), which makes a
+    /// missing or unusable ffmpeg a failure instead of a silent skip.
     fn toolbox() -> Option<Toolbox> {
-        std::env::var_os("FMX_FFMPEG").map(|p| Toolbox::detect(Some(Path::new(&p))))
+        let required = std::env::var_os("FMX_REQUIRE_FFMPEG").is_some();
+        let Some(path) = std::env::var_os("FMX_FFMPEG") else {
+            assert!(!required, "FMX_REQUIRE_FFMPEG is set but FMX_FFMPEG is not");
+            return None;
+        };
+        let toolbox = Toolbox::detect(Some(Path::new(&path)));
+        if required {
+            // Being found is not enough: it has to run.
+            let runs = toolbox.get(External::Ffmpeg).is_some_and(|ffmpeg| {
+                Command::new(ffmpeg)
+                    .arg("-version")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            });
+            assert!(
+                runs,
+                "FMX_REQUIRE_FFMPEG is set but {path:?} is not a usable ffmpeg"
+            );
+        }
+        Some(toolbox)
     }
 
     fn generate(ffmpeg: &Path, out: &Path, extra: &[impl AsRef<std::ffi::OsStr>]) {
