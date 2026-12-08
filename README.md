@@ -1,5 +1,4 @@
 <div align="center">
-  <img src="packaging/icons/fmx-128.png" alt="FMX icon" width="88">
   <h1>FMX</h1>
   <p><strong>Convert video, audio, images, documents and discs.</strong></p>
   <p>Free, open source, no ads and no account.<br>For Windows, macOS and Linux, in 6 languages.</p>
@@ -11,7 +10,7 @@
 
 </div>
 
-![FMX main window](assets/screenshot.png)
+![FMX in action: search, add files, queue and themes](assets/showcase.gif)
 
 Add your files, pick a format and let the queue do the work. FFmpeg and yt-dlp are included.
 
@@ -37,8 +36,6 @@ Get the file for your computer from the **[latest release](https://github.com/su
 4. **Click Add to queue.** If automatic start is off, click **Start** in the queue.
 
 The defaults work for most people. Open **Output settings** or **Edit** for more control.
-
-![Converting a video in FMX](assets/screenshot-editor.png)
 
 ## What it does
 
