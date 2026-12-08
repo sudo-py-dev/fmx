@@ -1,16 +1,28 @@
 ## What's new
 
+**This is an alpha pre-release.** It is for testing and is not offered as an update to
+current users. Please report problems on GitHub.
+
+### Interface
+- Smaller tool cards, so more tools fit on screen.
+- The tool page header shows the first sentence of the description. Hover for the full text.
+- The action bar status is one short line.
+- In narrow windows the sidebar becomes an icon rail.
+- Tool card titles no longer run under the menu button.
+
+### Fixes
+- "Shut down when done" no longer fires while new work is running, or after failures.
+- Settings that cannot be read are kept instead of being replaced by defaults.
+- Retry gives a job a new output name when the old one is taken.
+- Right-click menu changes no longer overlap.
+
 ### Image presets for each format
-- Set your own quality (1–100) and maximum width for each image format with the new
-  **Configure preset** button in the image tools. A format's preset replaces the shared
-  quality and size settings every time an image is converted to it, including from the
-  right-click menu.
-- Quality presets work for JPEG, WebP, AVIF and JPEG XL. Lossless formats take a width
-  limit only.
+- Set your own quality (1–100) and maximum width for each image format with the
+  **Configure preset** button in the image tools.
 
 ### Maintenance
+- yt-dlp 2026.12.06, with a weekly check for newer tool versions.
 - Update dependencies.
-- Improve the website's accessibility, contrast and search listings.
 
 ## Download
 
