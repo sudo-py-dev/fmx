@@ -41,6 +41,10 @@ jobs:
       # run against the bundled one, and fail if it is missing.
       - name: Integration tests with the bundled ffmpeg
         run: |
+          # The shared ffmpeg build loads VA-API at start when hardware
+          # encoders are probed; a stock runner does not have it.
+          sudo apt-get update
+          sudo apt-get install -y libva-drm2 libva2
           cargo xtask fetch-bundled target/ci-tools linux64
           ffmpeg="$PWD/target/ci-tools/bin/ffmpeg"
           test -x "$ffmpeg"
