@@ -2074,7 +2074,8 @@ mod tool_grid_bounds_tests {
 }
 
 /// Custom window chrome, mirrored with the active language.
-pub fn window_bar(ui: &mut egui::Ui) {
+/// The window bar; `title` is the current page (the sidebar already names the app).
+pub fn window_bar(ui: &mut egui::Ui, title: &str) {
     let p = theme::palette(ui);
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if !maximized {
@@ -2205,7 +2206,7 @@ pub fn window_bar(ui: &mut egui::Ui) {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                crate::i18n::tr("app.name"),
+                title,
                 FontId::proportional(13.0),
                 p.text_weak,
             );
