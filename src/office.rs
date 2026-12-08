@@ -603,7 +603,8 @@ fn bounded_xlsx_range(
         }
         cells.push(Cell::new((row, col), Data::from(cell.get_value().clone())));
     }
-    Ok(Range::from_sparse(cells))
+    // Calamine 0.39 has its own cell limit; ours above fires first.
+    Range::from_sparse(cells).map_err(corrupt)
 }
 
 /// Paragraphs separated by blank lines; single newlines are kept.
