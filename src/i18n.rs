@@ -205,6 +205,26 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn german_addresses_the_user_formally_only() {
+        let de = LOCALES
+            .iter()
+            .find(|(c, _)| *c == "de")
+            .expect("de locale")
+            .1;
+        let map: HashMap<String, String> = serde_json::from_str(de).expect("valid JSON");
+        for (key, text) in &map {
+            for word in text.split(|c: char| !c.is_alphabetic()) {
+                let w = word.to_lowercase();
+                let informal = matches!(
+                    w.as_str(),
+                    "du" | "dein" | "deine" | "deinen" | "deinem" | "deiner" | "dich" | "dir"
+                );
+                assert!(!informal, "{key} uses informal \"{word}\"; use Sie");
+            }
+        }
+    }
+
+    #[test]
     fn every_locale_parses() {
         for (code, src) in LOCALES {
             let parsed: Result<HashMap<String, String>, _> = serde_json::from_str(src);
