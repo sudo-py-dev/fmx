@@ -41,7 +41,7 @@ jobs:
       - id: version
         name: Check the tag matches Cargo.toml
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "fmx") | .version')
           if [ "v$version" != "$RELEASE_TAG" ]; then
             echo "::error::Tag $RELEASE_TAG does not match Cargo.toml version $version"
             exit 1
