@@ -2203,12 +2203,11 @@ pub fn window_bar(ui: &mut egui::Ui, title: &str) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             });
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                title,
-                FontId::proportional(13.0),
-                p.text_weak,
-            );
+            // Centered, but never wider than the room between the window
+            // buttons (three 32 px buttons and gaps, mirrored on both sides).
+            let room = (rect.width() - 2.0 * 124.0).max(40.0);
+            let galley = elided(ui, title, FontId::proportional(13.0), p.text_weak, room, 1);
+            let pos = rect.center() - galley.size() / 2.0;
+            ui.painter().galley(pos, galley, p.text_weak);
         });
 }
