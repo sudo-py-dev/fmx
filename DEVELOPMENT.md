@@ -24,7 +24,7 @@ cargo test plays_each_built_in_sound -- --ignored
 cargo run --release -- --self-test
 ```
 
-Rust 1.89+ is required (`rust-version` in `Cargo.toml`). Building on Linux needs no extra `-dev`
+Rust 1.95+ is required (the egui fork needs it) (`rust-version` in `Cargo.toml`). Building on Linux needs no extra `-dev`
 packages (the release workflow builds on a stock Ubuntu runner).
 
 Debug builds can save a picture of the real window, to check layouts without clicking through
