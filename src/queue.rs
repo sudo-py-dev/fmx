@@ -176,11 +176,21 @@ impl Queue {
     /// left one) gets a fresh name, so Retry cannot hit the same collision
     /// forever. Download jobs keep their folder and name handling.
     pub fn retry_failed(&mut self) {
+        self.retry_where(|_| true);
+    }
+
+    /// Re-queues one failed or cancelled job, with the same renaming rule as
+    /// [`Queue::retry_failed`].
+    pub fn retry(&mut self, id: JobId) {
+        self.retry_where(|job| job.id == id);
+    }
+
+    fn retry_where(&mut self, pick: impl Fn(&Job) -> bool) {
         let mut claimed: std::collections::HashSet<PathBuf> =
             self.claimed_outputs().cloned().collect();
         let mut allocator = crate::jobs::OutputAllocator::new(&mut claimed);
         for job in &mut self.jobs {
-            if matches!(job.state, JobState::Failed(_) | JobState::Cancelled) {
+            if matches!(job.state, JobState::Failed(_) | JobState::Cancelled) && pick(job) {
                 if job.spec.tool != crate::catalog::Tool::Download && job.spec.output.exists() {
                     let output = &job.spec.output;
                     let dir = output.parent().unwrap_or(std::path::Path::new("."));
@@ -387,6 +397,20 @@ mod tests {
             std::fs::read(&original).expect("read"),
             b"someone else's file"
         );
+    }
+
+    #[test]
+    fn retrying_one_job_leaves_the_other_failed_jobs_alone() {
+        let mut queue = Queue::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        queue.push(spec(dir.path(), "a"));
+        queue.push(spec(dir.path(), "b"));
+        queue.jobs[0].state = JobState::Failed("boom".into());
+        queue.jobs[1].state = JobState::Failed("boom".into());
+        let first = queue.jobs()[0].id;
+        queue.retry(first);
+        assert_eq!(queue.jobs()[0].state, JobState::Queued);
+        assert!(matches!(queue.jobs()[1].state, JobState::Failed(_)));
     }
 
     #[test]

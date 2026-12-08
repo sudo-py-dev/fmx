@@ -4277,12 +4277,13 @@ impl FmxApp {
         ui.add_space(4.0);
         let mut cancel = None;
         let mut remove = None;
+        let mut retry = None;
         theme::page_scroll().auto_shrink([false; 2]).show(ui, |ui| {
             // Plain rows split by hairlines, without a card around them.
             dir::vertical(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for job in self.queue.jobs() {
-                    job_row(ui, job, &mut cancel, &mut remove);
+                    job_row(ui, job, &mut cancel, &mut remove, &mut retry);
                 }
             });
         });
@@ -4291,6 +4292,9 @@ impl FmxApp {
         }
         if let Some(id) = remove {
             self.queue.remove(id);
+        }
+        if let Some(id) = retry {
+            self.queue.retry(id);
         }
     }
 
@@ -7278,7 +7282,13 @@ fn combo<T: PartialEq + Clone>(
 
 /// One job of the queue as a list row: its tool's tile, what it works on,
 /// the tool and how it is going, then its progress and actions.
-fn job_row(ui: &mut egui::Ui, job: &Job, cancel: &mut Option<JobId>, remove: &mut Option<JobId>) {
+fn job_row(
+    ui: &mut egui::Ui,
+    job: &Job,
+    cancel: &mut Option<JobId>,
+    remove: &mut Option<JobId>,
+    retry: &mut Option<JobId>,
+) {
     let p = theme::palette(ui);
     let title = job.title.clone().unwrap_or_else(|| job_source(&job.spec));
     let (status, color) = job_status(job, &p);
@@ -7290,7 +7300,7 @@ fn job_row(ui: &mut egui::Ui, job: &Job, cancel: &mut Option<JobId>, remove: &mu
         &subtitle,
         color,
         |ui| {
-            job_controls(ui, job, cancel, remove);
+            job_controls(ui, job, cancel, remove, retry);
         },
     );
     let details = match &job.state {
@@ -7356,6 +7366,7 @@ fn job_controls(
     job: &Job,
     cancel: &mut Option<JobId>,
     remove: &mut Option<JobId>,
+    retry: &mut Option<JobId>,
 ) {
     let icon = |ui: &mut egui::Ui, icon: &str, hint: &str| {
         widgets::icon_button(ui, icon, hint, Kind::Ghost, Size::Small).clicked()
@@ -7413,6 +7424,9 @@ fn job_controls(
             }
         }
         JobState::Failed(_) | JobState::Cancelled => {
+            if icon(ui, icons::ARROW_CLOCKWISE, tr("action.retry")) {
+                *retry = Some(job.id);
+            }
             if icon(ui, icons::X, tr("action.remove")) {
                 *remove = Some(job.id);
             }
