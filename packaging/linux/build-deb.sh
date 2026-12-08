@@ -72,4 +72,4 @@ CONTROL
 # ── Build the .deb ───────────────────────────────────────────────────────────
 mkdir -p "$out"
 # xz -9 packs the bundled tools ~8 MB smaller than the zstd default.
-dpkg-deb --root-owner-group -Zxz -z9 --build "$root" "$out/fmx_${version}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz -z9 --build "$root" "$out/fmx_${version//\~/-}_amd64.deb"

@@ -8,7 +8,10 @@
 ; made with it, then this setup starts FMX again (see [Run]).
 
 #ifndef AppVersion
-  #error Pass the version: /DAppVersion=x.y.z
+  #error Pass the version: /DAppVersion=x.y.z[-pre]
+#endif
+#ifndef AppCore
+  #define AppCore AppVersion
 #endif
 #ifndef BinDir
   #define BinDir "..\..\target\release"
@@ -27,7 +30,7 @@ AppPublisher=Free Media Xpress
 AppPublisherURL=https://github.com/sudo-py-dev/fmx
 AppSupportURL=https://github.com/sudo-py-dev/fmx/issues
 AppUpdatesURL=https://github.com/sudo-py-dev/fmx/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppCore}
 DefaultDirName={autopf}\FMX
 DefaultGroupName=fmx
 DisableProgramGroupPage=yes
