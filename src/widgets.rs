@@ -152,15 +152,28 @@ pub fn field_clear_button(ui: &mut egui::Ui, rect: Rect, label: &str) -> Respons
     response.on_hover_text(label)
 }
 
+/// Whether a card's ⋮ button is drawn: always while it is open or has keyboard
+/// focus, otherwise only while the pointer is over its card.
+pub fn actions_visible(pointer_over_card: bool, focused: bool, open: bool) -> bool {
+    pointer_over_card || focused || open
+}
+
 /// The round ⋮ button that opens an item's menu. Only the dots show at rest;
-/// a round fill appears on hover and stays pressed while its menu is open. The dots are drawn, so they are crisper than the font glyph.
-pub fn actions_button(ui: &mut egui::Ui, label: &str) -> Response {
+/// a round fill appears on hover and stays pressed while its menu is open. The
+/// dots are drawn, so they are crisper than the font glyph. With `card`, the
+/// dots show only while the pointer is over that card, the button has focus or
+/// its menu is open; the button keeps its place and stays keyboard reachable.
+pub fn actions_button(ui: &mut egui::Ui, label: &str, card: Option<Rect>) -> Response {
     let p = theme::palette(ui);
     let side = 28.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+        let shown = card.is_none_or(|c| {
+            actions_visible(ui.rect_contains_pointer(c), response.has_focus(), open)
+        });
+        let show = animate(ui, response.id.with("show"), shown, MOTION);
         let id = response.id;
         let hover = animate(ui, id.with("hover"), response.hovered(), MOTION);
         let press = animate(
@@ -185,7 +198,7 @@ pub fn actions_button(ui: &mut egui::Ui, label: &str) -> Response {
                 Stroke::new(FOCUS_RING, p.accent.gamma_multiply(0.5)),
             );
         }
-        let color = p.text;
+        let color = p.text.gamma_multiply(show);
         for dy in [-5.0, 0.0, 5.0] {
             painter.circle_filled(center + Vec2::new(0.0, dy), 1.8, color);
         }
@@ -1996,6 +2009,14 @@ mod card_title_tests {
 #[cfg(test)]
 mod tool_grid_bounds_tests {
     use super::*;
+    #[test]
+    fn card_menu_button_shows_on_hover_focus_or_open_menu_only() {
+        assert!(!actions_visible(false, false, false));
+        assert!(actions_visible(true, false, false));
+        assert!(actions_visible(false, true, false));
+        assert!(actions_visible(false, false, true));
+    }
+
     #[test]
     fn scoped_cards_wrap_inside_both_window_edges_in_ltr_and_rtl() {
         for width in [180.0, 360.0, 520.0, 780.0, 1240.0, 1615.0] {
