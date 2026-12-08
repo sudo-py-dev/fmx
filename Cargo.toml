@@ -78,7 +78,7 @@ rodio = { version = "0.23", default-features = false, features = [
 eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
 # The right-click menu's registry keys (src/shell.rs).
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
