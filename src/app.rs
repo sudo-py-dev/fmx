@@ -2804,7 +2804,8 @@ impl FmxApp {
                         None => (icons::CHECK_CIRCLE, p.success, self.ready_summary(), p.text),
                     };
                     ui.label(RichText::new(glyph).size(20.0).color(color));
-                    // The sentence wraps in the room the folder buttons leave.
+                    // One line in the room the folder buttons leave; the full
+                    // sentence is a tooltip when it is cut short.
                     let picker = if blocker.is_none() {
                         self.output_dir_picker_width(ui) + ui.spacing().item_spacing.x
                     } else {
@@ -2812,7 +2813,8 @@ impl FmxApp {
                     };
                     ui.scope(|ui| {
                         ui.set_max_width((ui.available_width() - picker).max(80.0));
-                        ui.add(Label::new(RichText::new(text).color(text_color)).wrap());
+                        ui.add(Label::new(RichText::new(&text).color(text_color)).truncate())
+                            .on_hover_text(&text);
                     });
                     if blocker.is_none() {
                         self.output_dir_picker(ui);
