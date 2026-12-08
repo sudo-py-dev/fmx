@@ -1349,8 +1349,16 @@ impl FmxApp {
                         reveal(&job.spec.output);
                     }
                 }
-                AfterDone::Shutdown => self.shutdown_at = Some(Instant::now() + SHUTDOWN_DELAY),
+                AfterDone::Shutdown if shutdown_allowed(&counts) => {
+                    self.shutdown_at = Some(Instant::now() + SHUTDOWN_DELAY);
+                }
+                AfterDone::Shutdown => {}
             }
+        }
+        // New work cancels a pending countdown; the action re-arms when the
+        // next run finishes.
+        if counts.running + counts.queued > 0 {
+            self.shutdown_at = None;
         }
         let Some(at) = self.shutdown_at else { return };
         let left = at.saturating_duration_since(Instant::now());
@@ -7420,6 +7428,12 @@ fn pick_sound_file() -> Option<PathBuf> {
 }
 
 /// Powers the computer off (the user opted in and saw a countdown).
+/// Whether a finished queue may power the machine off: something succeeded,
+/// nothing failed or was cancelled, and nothing is still waiting or running.
+fn shutdown_allowed(counts: &crate::queue::Counts) -> bool {
+    counts.done > 0 && counts.failed == 0 && counts.running + counts.queued == 0
+}
+
 fn power_off() {
     let result = if cfg!(windows) {
         spawn_detached("shutdown", ["/s", "/t", "0"])
@@ -7627,6 +7641,25 @@ mod tests {
         assert_eq!(first_sentence("One sentence only."), "One sentence only.");
         assert_eq!(first_sentence("No full stop"), "No full stop");
         assert_eq!(first_sentence(""), "");
+    }
+
+    #[test]
+    fn shutdown_needs_a_clean_finished_queue() {
+        use crate::queue::Counts;
+        let clean = Counts {
+            queued: 0,
+            running: 0,
+            done: 2,
+            failed: 0,
+        };
+        assert!(super::shutdown_allowed(&clean));
+        assert!(!super::shutdown_allowed(&Counts { failed: 1, ..clean }));
+        assert!(!super::shutdown_allowed(&Counts { queued: 1, ..clean }));
+        assert!(!super::shutdown_allowed(&Counts {
+            running: 1,
+            ..clean
+        }));
+        assert!(!super::shutdown_allowed(&Counts { done: 0, ..clean }));
     }
 
     use super::*;
