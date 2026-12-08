@@ -563,6 +563,8 @@
   "settings.debug_short": "Führt ein ausführliches Protokoll für Fehlerberichte.",
   "settings.open_logs": "Protokollordner öffnen",
   "crash.last_time": "FMX wurde beim letzten Mal unerwartet beendet. Ein Bericht wurde im Protokollordner gespeichert (Einstellungen → Allgemein).",
+  "settings.unreadable": "FMX konnte die gespeicherten Einstellungen nicht lesen. Das Original bleibt erhalten, und es wird nichts gespeichert, bis Sie sie zurücksetzen.",
+  "settings.reset_unreadable": "Einstellungen zurücksetzen",
   "shell.menu": "Mit FMX konvertieren",
   "shell.open": "In FMX öffnen",
   "shell.to": "In {format}",

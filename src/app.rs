@@ -270,6 +270,10 @@ pub struct FmxApp {
     input_generation: u64,
     url: String,
     toasts: Toasts,
+    /// The stored settings text when it could not be read. While it is set,
+    /// nothing is saved over the original.
+    unreadable_settings: Option<String>,
+    reset_settings_toast: Option<u64>,
     shortcut_result: Option<std::sync::mpsc::Receiver<std::io::Result<std::path::PathBuf>>>,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -363,10 +367,12 @@ impl FmxApp {
             single_instance,
         } = launch;
         icons::install(&cc.egui_ctx);
-        let mut settings: Settings = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
-            .unwrap_or_default();
+        let decoded: Option<Settings> = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY));
+        let unreadable_settings = settings::unreadable_entry(
+            cc.storage.and_then(|s| s.get_string(STORAGE_KEY)),
+            decoded.as_ref(),
+        );
+        let mut settings: Settings = decoded.unwrap_or_default();
         settings.sanitize();
         theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         #[cfg(target_os = "linux")]
@@ -403,6 +409,8 @@ impl FmxApp {
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
+            unreadable_settings,
+            reset_settings_toast: None,
             shortcut_result: None,
             show_settings: false,
             settings_tab: SettingsTab::General,
@@ -460,6 +468,14 @@ impl FmxApp {
         } else {
             if app.settings.check_updates && due {
                 app.start_update_check(&cc.egui_ctx, false);
+            }
+            if app.unreadable_settings.is_some() {
+                tracing::warn!("saved settings could not be read; keeping the original");
+                app.reset_settings_toast = Some(app.toasts.push_action(
+                    ToastKind::Error,
+                    tr("settings.unreadable"),
+                    tr("settings.reset_unreadable"),
+                ));
             }
             if let Some(report) = diagnostics::take_unseen_crash() {
                 tracing::info!(report = %report.display(), "the last run crashed");
@@ -705,6 +721,11 @@ impl FmxApp {
 
     /// Does what a toast's button stands for.
     fn toast_action(&mut self, id: u64) {
+        if self.reset_settings_toast == Some(id) {
+            self.reset_settings_toast = None;
+            self.unreadable_settings = None;
+            return;
+        }
         if let Some(i) = self
             .deleted_presets
             .iter()
@@ -7593,6 +7614,11 @@ impl eframe::App for FmxApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(raw) = &self.unreadable_settings {
+            // Keep the original; defaults must not replace it.
+            storage.set_string(settings::UNREADABLE_KEY, raw.clone());
+            return;
+        }
         eframe::set_value(storage, STORAGE_KEY, &self.settings);
     }
 }

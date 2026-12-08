@@ -9,6 +9,14 @@ use crate::options::{Edit, Options};
 use crate::theme::ThemeChoice;
 
 pub const STORAGE_KEY: &str = "fmx.settings.v1";
+/// Where an entry that could not be decoded is copied, so it is never lost.
+pub const UNREADABLE_KEY: &str = "fmx.settings.v1.unreadable";
+
+/// A stored entry that exists but did not decode. A missing entry is a normal
+/// first run; this one must not be replaced by defaults.
+pub fn unreadable_entry(raw: Option<String>, decoded: Option<&Settings>) -> Option<String> {
+    raw.filter(|_| decoded.is_none())
+}
 pub const MAX_PARALLEL_JOBS: usize = 16;
 /// Longest preset name, in characters.
 pub const MAX_PRESET_NAME: usize = 60;
@@ -236,6 +244,17 @@ impl Default for Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_undecodable_entry_counts_as_unreadable() {
+        let ok = super::Settings::default();
+        assert_eq!(super::unreadable_entry(None, None), None);
+        assert_eq!(super::unreadable_entry(Some("x".into()), Some(&ok)), None);
+        assert_eq!(
+            super::unreadable_entry(Some("x".into()), None),
+            Some("x".to_owned())
+        );
+    }
+
     use super::*;
 
     #[test]

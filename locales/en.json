@@ -563,6 +563,8 @@
   "settings.debug_short": "Keeps a detailed log for problem reports.",
   "settings.open_logs": "Open logs folder",
   "crash.last_time": "FMX closed unexpectedly last time. A report was saved in the logs folder (Settings → General).",
+  "settings.unreadable": "FMX could not read your saved settings. The original was kept and nothing will be saved until you reset them.",
+  "settings.reset_unreadable": "Reset settings",
   "shell.menu": "Convert with FMX",
   "shell.open": "Open in FMX",
   "shell.to": "To {format}",
