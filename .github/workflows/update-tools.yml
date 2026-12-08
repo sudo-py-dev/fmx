@@ -1,0 +1,75 @@
+# Weekly check for newer yt-dlp and FFmpeg builds. When there is one, it
+# rewrites the pins in xtask/src/vendor.rs and opens a pull request. It never
+# publishes a release and never merges: a person reviews the pull request, then
+# runs "Build owned tool bundle" (see DEVELOPMENT.md).
+name: Update pinned tools
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-tools
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Look for newer yt-dlp and FFmpeg
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: cargo xtask update-pins --summary "$RUNNER_TEMP/summary.md"
+      - name: Open or refresh the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then
+            echo "Nothing to update."
+            exit 0
+          fi
+          branch=chore/update-tools
+          git config user.name sudo-py-dev
+          git config user.email sudopydev@gmail.com
+          git checkout -B "$branch"
+          git commit -am "chore(tools): update pinned yt-dlp and FFmpeg"
+          git push --force origin "$branch"
+          {
+            echo "## Problem"
+            echo "Newer yt-dlp or FFmpeg builds are available upstream."
+            echo
+            echo "## Fix"
+            cat "$RUNNER_TEMP/summary.md"
+            echo
+            echo "Versions and SHA-256 pins in \`xtask/src/vendor.rs\` come from the upstream release metadata. FFmpeg stays on its current release line."
+            echo
+            echo "After merging, run **Build owned tool bundle** from the Actions tab. It publishes the new tool release and opens a second pull request that updates \`fetch.rs\`."
+            echo
+            echo "## Tests"
+            echo "- \`cargo test -p xtask\` and the Check workflow (see the note below)."
+            echo "- Before merging, run \`cargo xtask vendor-tools <dir> linux64\` to confirm the downloads match the pins and the programs run."
+            echo
+            echo "## Limits (unverified)"
+            echo "- Nothing here is built or run by the update job. Only the pins changed."
+            echo "- This pull request is opened by the workflow token, so the Check workflow does not start by itself. Close and reopen it to run the checks."
+            echo "- Release notes of the new versions are not read. Look at them before merging."
+          } > "$RUNNER_TEMP/body.md"
+          number=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$branch" \
+              --title "chore(tools): update pinned yt-dlp and FFmpeg" \
+              --body-file "$RUNNER_TEMP/body.md"
+          fi

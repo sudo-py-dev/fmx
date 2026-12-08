@@ -6,6 +6,7 @@ mod audit_ui;
 mod bundle;
 mod fetch;
 mod icons;
+mod pins;
 mod vendor;
 
 use std::path::PathBuf;
@@ -19,6 +20,13 @@ Tasks:
       Install the pinned FFmpeg and yt-dlp bundle from the FMX release.
   vendor-tools <tools-dir> [linux64|linuxarm64|win64|macos-universal]
       Assemble the bundle from pinned upstream files (maintainers only).
+  update-pins [--summary file]
+      Move the pinned yt-dlp and FFmpeg inputs to their newest upstream releases
+      and rewrite xtask/src/vendor.rs and the bundle tag. Prints what changed.
+  bundle-tag
+      Print the release tag of the pinned tool bundle.
+  pin-bundle <tag> <SHA256SUMS>
+      Point xtask/src/fetch.rs at a published FMX tool bundle.
   make-icons
       Redraw the app icon in every size into packaging/icons/.
   audit-ui [repo] [--json report.json]
@@ -33,6 +41,12 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "fetch-bundled" => fetch::run(&rest),
         "vendor-tools" => vendor::run(&rest),
+        "update-pins" => pins::update(&rest),
+        "bundle-tag" => {
+            println!("{}", vendor::BUNDLE_TAG);
+            Ok(0)
+        }
+        "pin-bundle" => pins::pin_bundle(&rest),
         "make-icons" => icons::run(),
         "audit-ui" => audit_ui::run(&rest),
         "audit-rust" => audit_rust::run(&rest),

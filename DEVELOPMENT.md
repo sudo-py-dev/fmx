@@ -83,10 +83,19 @@ programs. Licenses are listed in
 
 The reduced archives are immutable assets on the FMX repository's `tools-*`
 releases, keeping large binaries out of Git history. Normal releases download
-only those FMX-owned assets. To update them, change the pinned versions, URLs
-and SHA-256 hashes in `xtask/src/vendor.rs`, change `BUNDLE_TAG` in
-`.github/workflows/vendor-tools.yml`, run **Build owned tool bundle** manually,
-then copy the new asset hashes into `xtask/src/fetch.rs`.
+only those FMX-owned assets.
+
+The **Update pinned tools** workflow runs weekly. When yt-dlp or FFmpeg (on its
+current release line) has a newer build, it updates the versions, URLs and SHA-256
+hashes in `xtask/src/vendor.rs` and opens a pull request. You can run the same
+step by hand with `cargo xtask update-pins`. It never publishes anything.
+
+After you merge that pull request, run **Build owned tool bundle** from the Actions
+tab. It builds the bundle on Linux, Windows and macOS, publishes the `tools-*` release
+named by `BUNDLE_TAG` in `vendor.rs` (`cargo xtask bundle-tag`), and opens a pull
+request that points `xtask/src/fetch.rs` at the new archives (`cargo xtask
+pin-bundle`). Pull requests opened with the workflow token do not start the Check
+workflow by themselves; close and reopen them to run it.
 
 Optional system programs that unlock extra tools when found next to the app or on `PATH`
 (they are large desktop suites, so FMX uses your installed copy instead of bundling them):

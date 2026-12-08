@@ -25,6 +25,8 @@ const BTBN: &str =
 const BTBN_BUILD: &str = "ffmpeg-n9.0.2-39-g7adfbe40dc";
 const RIEDL: &str = "https://ffmpeg.martin-riedl.de/download/macos";
 const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06";
+/// Release tag the bundle workflow publishes (`cargo xtask bundle-tag`).
+pub const BUNDLE_TAG: &str = "tools-ffmpeg-9.0.2-ytdlp-2026.12.06";
 const FFMPEG_VERSION: &str = "9.0.2";
 const YTDLP_VERSION: &str = "2026.12.06";
 
@@ -392,6 +394,12 @@ mod tests {
         assert!(!is_soname("libavcodec.so.62.11.100"));
         assert!(is_dll("avcodec-62.dll"));
         assert!(!is_dll("ffmpeg.exe"));
+    }
+
+    #[test]
+    fn bundle_tag_names_the_pinned_versions() {
+        assert!(BUNDLE_TAG.starts_with("tools-"));
+        assert!(BUNDLE_TAG.contains(FFMPEG_VERSION) && BUNDLE_TAG.contains(YTDLP_VERSION));
     }
 
     #[test]

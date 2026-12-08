@@ -6,9 +6,6 @@ on:
 permissions:
   contents: read
 
-env:
-  BUNDLE_TAG: tools-ffmpeg-9.0.2-ytdlp-2026.12.06
-
 jobs:
   build:
     strategy:
@@ -45,12 +42,19 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  # The release is only published when a person starts this workflow. It then
+  # opens a pull request that points fetch.rs at the new archives; nothing
+  # reaches main without review.
   publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -59,8 +63,44 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum dist/* > dist/SHA256SUMS
-          gh release create "$BUNDLE_TAG" dist/* \
+          tag=$(cargo xtask bundle-tag)
+          echo "BUNDLE_TAG=$tag" >> "$GITHUB_ENV"
+          sha256sum dist/* > "$RUNNER_TEMP/SHA256SUMS"
+          cp "$RUNNER_TEMP/SHA256SUMS" dist/SHA256SUMS
+          gh release create "$tag" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "FMX tools: FFmpeg 9.0.2 + yt-dlp 2026.12.06" \
+            --title "FMX tools: ${tag#tools-}" \
             --notes "Pinned tool bundle maintained by FMX. Inputs and checksums are recorded in xtask/src/vendor.rs."
+      - name: Open a pull request that pins the new bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo xtask pin-bundle "$BUNDLE_TAG" "$RUNNER_TEMP/SHA256SUMS"
+          if git diff --quiet; then
+            echo "fetch.rs already points at $BUNDLE_TAG"
+            exit 0
+          fi
+          branch="chore/pin-$BUNDLE_TAG"
+          git config user.name sudo-py-dev
+          git config user.email sudopydev@gmail.com
+          git checkout -b "$branch"
+          git commit -am "chore(tools): use bundle $BUNDLE_TAG"
+          git push origin "$branch"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          ## Problem
+          \`fetch.rs\` still points at the previous tool bundle.
+
+          ## Fix
+          Points the bundle URL and SHA-256 pins at \`$BUNDLE_TAG\`, published by the Build owned tool bundle workflow.
+
+          ## Tests
+          - The bundle workflow ran \`vendor-tools\` on Linux, Windows and macOS and checked the program versions before publishing.
+          - After merge, \`cargo xtask fetch-bundled <dir>\` should install it. Run it once on each OS if you can.
+
+          ## Limits (unverified)
+          - This pull request is opened by the workflow token, so the Check workflow does not start by itself. Push an empty commit or close and reopen the pull request to run it.
+          - The linuxarm64 bundle is not built by this workflow.
+          EOF
+          gh pr create --base main --head "$branch" \
+            --title "chore(tools): use bundle $BUNDLE_TAG" \
+            --body-file "$RUNNER_TEMP/body.md"
