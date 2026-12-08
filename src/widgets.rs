@@ -750,7 +750,10 @@ pub fn tool_card(
         };
         paint_tile(painter, tile, dimmed, true, ui.visuals().dark_mode);
         let text_left = card.min.x + PAD + TILE + GAP;
-        let text_width = card.width() - PAD * 2.0 - TILE - GAP - 8.0;
+        // The ⋮ button sits in the trailing corner (see `tool_cards`), so the
+        // text stops short of it instead of running underneath.
+        const MENU_ROOM: f32 = 40.0;
+        let text_width = card.width() - PAD - TILE - GAP - MENU_ROOM;
         let title_g = elided(
             ui,
             title,
