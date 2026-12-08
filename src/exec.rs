@@ -24,6 +24,59 @@ use crate::plan::{self, BLURAY_PROTOCOL, CD_DEMUXER, Capture, DVD_DEMUXER, Input
 use crate::process::{self, RunError, StopMode, Watch};
 use crate::sheet;
 
+/// Whether this ffmpeg takes `-thread_queue_size` on an input. FFmpeg 9.1
+/// accepts it only for outputs and stops with "Option thread_queue_size ...
+/// cannot be applied to input", so the capture plans drop it there. Asked once
+/// per program by running a one-frame test.
+fn accepts_input_queue(ffmpeg: &Path) -> bool {
+    static CACHE: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, known)) = cache.iter().find(|(path, _)| path == ffmpeg) {
+        return *known;
+    }
+    let accepted = process::command(ffmpeg)
+        .args([
+            "-hide_banner",
+            "-v",
+            "quiet",
+            "-nostdin",
+            "-thread_queue_size",
+            "8",
+        ])
+        .args([
+            "-f", "lavfi", "-i", "anullsrc", "-t", "0.01", "-f", "null", "-",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    cache.push((ffmpeg.to_path_buf(), accepted));
+    accepted
+}
+
+/// A capture plan's arguments for this ffmpeg: without input queue support
+/// every `-thread_queue_size <n>` pair is left out.
+fn live_args(ffmpeg: &Path, args: &[OsString]) -> Vec<OsString> {
+    if accepts_input_queue(ffmpeg) {
+        return args.to_vec();
+    }
+    without_input_queue(args)
+}
+
+fn without_input_queue(args: &[OsString]) -> Vec<OsString> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-thread_queue_size" {
+            iter.next();
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    kept
+}
+
 /// Runs a job to completion, reporting progress in `0.0..=1.0`.
 #[cfg(test)]
 pub fn execute(
@@ -165,7 +218,7 @@ fn record_screen(
             frames,
             screencast::interrupt,
             ffmpeg,
-            &plan.args,
+            &live_args(ffmpeg, &plan.args),
             cancel,
             recording_lines(Some(rec.fps), on_detail),
         );
@@ -177,7 +230,7 @@ fn record_screen(
     let plan = plan::record(out, rec, &capture, &sounds);
     process::run(
         ffmpeg,
-        &plan.args,
+        &live_args(ffmpeg, &plan.args),
         plan.stop,
         cancel,
         recording_lines(Some(rec.fps), on_detail),
@@ -250,7 +303,14 @@ fn take_screenshot(
     let capture = screen_capture(shot.area, shot.region, &devices)?;
     countdown(wait, shot.minimize, cancel, on_detail)?;
     let plan = plan::screenshot(out, shot, &capture);
-    process::run(ffmpeg, &plan.args, plan.stop, cancel, |_| {}).map_err(JobError::Run)
+    process::run(
+        ffmpeg,
+        &live_args(ffmpeg, &plan.args),
+        plan.stop,
+        cancel,
+        |_| {},
+    )
+    .map_err(JobError::Run)
 }
 
 /// Moves the portal's PNG to `out`, converting it when another format was
@@ -622,7 +682,7 @@ fn run_tool(
             let plan = plan::record_audio(out, &spec.options, &sounds);
             process::run(
                 ffmpeg,
-                &plan.args,
+                &live_args(ffmpeg, &plan.args),
                 plan.stop,
                 cancel,
                 recording_lines(None, on_detail),
@@ -876,6 +936,20 @@ mod e2e {
     use std::process::Command;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn input_queue_pairs_are_dropped_whole() {
+        let args: Vec<OsString> = ["-f", "x11grab", "-thread_queue_size", "32", "-i", ":0"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let kept = without_input_queue(&args);
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(kept, ["-f", "x11grab", "-i", ":0"]);
+    }
 
     #[test]
     fn reversal_rejects_compressed_audio_exceeding_memory_budget() {
