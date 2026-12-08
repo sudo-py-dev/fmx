@@ -689,7 +689,7 @@ pub fn paint_card(painter: &egui::Painter, rect: Rect, p: &Palette, dark: bool) 
 }
 
 /// A tool card's smallest size; cards grow to fill the row evenly.
-pub const CARD_SIZE: Vec2 = Vec2::new(168.0, 76.0);
+pub const CARD_SIZE: Vec2 = Vec2::new(204.0, 76.0);
 /// The widest a tool card grows.
 pub const CARD_MAX_WIDTH: f32 = 260.0;
 
@@ -764,7 +764,7 @@ pub fn tool_card(
         let text_left = card.min.x + PAD + TILE + GAP;
         // The ⋮ button sits in the trailing corner (see `tool_cards`), so the
         // text stops short of it instead of running underneath.
-        const MENU_ROOM: f32 = 40.0;
+        const MENU_ROOM: f32 = 34.0;
         let text_width = card.width() - PAD - TILE - GAP - MENU_ROOM;
         let title_g = elided(
             ui,
