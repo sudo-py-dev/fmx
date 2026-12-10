@@ -3,7 +3,7 @@
   <p><strong>Convert video, audio, images, documents and discs.</strong></p>
   <p>Free, open source, no ads and no account.<br>For Windows, macOS and Linux, in 6 languages.</p>
 
-[**Download FMX**](#download) · [First conversion](#your-first-conversion) · [What it does](#what-it-does) · [Problems and fixes](#problems-and-fixes)
+[**Download FMX**](#download) · [Website](https://sudopydev.vercel.app/tool/fmx) · [First conversion](#your-first-conversion) · [What it does](#what-it-does) · [Problems and fixes](#problems-and-fixes)
 
 [![Latest release](https://img.shields.io/github/v/release/sudo-py-dev/fmx?color=3584e4)](https://github.com/sudo-py-dev/fmx/releases/latest)
 [![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-9141ac)](#license)
