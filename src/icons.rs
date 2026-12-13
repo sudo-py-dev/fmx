@@ -265,5 +265,4 @@ mod tests {
             "Arabic letters did not join: {joined} vs {separate}"
         );
     }
-
 }
