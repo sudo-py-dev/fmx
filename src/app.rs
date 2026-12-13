@@ -4945,6 +4945,10 @@ impl FmxApp {
     // ── Updates ─────────────────────────────────────────────────────────
 
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if std::env::var_os("FMX_DISABLE_UPDATES").is_some() {
+            self.update = UpdateState::Idle;
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {

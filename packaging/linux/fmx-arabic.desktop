@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=FMX العربية
+GenericName=أدوات الوسائط
+Comment=تحويل الفيديو والصوت والصور والمستندات والأقراص
+Comment[ar]=تحويل الفيديو والصوت والصور والمستندات والأقراص
+Exec=fmx-arabic %F
+Icon=fmx-arabic
+Terminal=false
+Categories=AudioVideo;Video;Audio;
+Keywords=تحويل;فيديو;صوت;صور;تنزيل;fmx;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/x-flv;video/mpeg;audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/aac;image/png;image/jpeg;image/webp;application/pdf;
+StartupWMClass=fmx-arabic
+StartupNotify=true

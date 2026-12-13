@@ -20,10 +20,11 @@ const LOCALES: &[(&str, &str)] = &[
     ("fr", include_str!("../locales/fr.json")),
     ("de", include_str!("../locales/de.json")),
     ("he", include_str!("../locales/he.json")),
+    ("ar", include_str!("../locales/ar.json")),
     ("ru", include_str!("../locales/ru.json")),
 ];
 /// Languages written right to left.
-const RTL_LANGUAGES: &[&str] = &["he"];
+const RTL_LANGUAGES: &[&str] = &["he", "ar"];
 /// Sets the base direction of a right-to-left string (Unicode U+200F).
 pub const RTL_MARK: char = '\u{200F}';
 const FALLBACK: usize = 0;
@@ -103,6 +104,7 @@ fn system_language() -> String {
         0x0a => "es",
         0x0c => "fr",
         0x0d => "he",
+        0x01 => "ar",
         0x19 => "ru",
         _ => "en",
     }
@@ -294,6 +296,7 @@ mod tests {
     fn regional_languages_and_english_fallback() {
         for (locale, expected) in [
             ("he-IL", "he"),
+            ("ar-EG", "ar"),
             ("iw_IL", "he"),
             ("FR_ca.UTF-8", "fr"),
             ("ru-RU", "ru"),
