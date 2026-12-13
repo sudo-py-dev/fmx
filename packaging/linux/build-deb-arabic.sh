@@ -12,11 +12,11 @@ root="$(mktemp -d)"
 chmod 755 "$root"
 trap 'rm -rf "$root"' EXIT
 
-install -dm755 "$root/usr/lib/fmx-arabic"
+install -dm755 "$root/usr/lib/fmx-arabic/tools"
 if [ -x "$bin/tools/bin/ffmpeg" ] && [ -x "$bin/tools/bin/yt-dlp" ]; then
-    cp -r "$bin/tools/bin" "$bin/tools/lib" "$root/usr/lib/fmx-arabic/"
+    cp -r "$bin/tools/bin" "$bin/tools/lib" "$root/usr/lib/fmx-arabic/tools/"
 else
-    (cd "$repo" && cargo xtask fetch-bundled "$root/usr/lib/fmx-arabic" linux64)
+    (cd "$repo" && cargo xtask fetch-bundled "$root/usr/lib/fmx-arabic/tools" linux64)
 fi
 
 install -Dm755 "$bin/fmx" "$root/usr/lib/fmx-arabic/fmx"
