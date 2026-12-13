@@ -1,5 +1,5 @@
 //! Bundled fonts: the Phosphor icon font (MIT, see `assets/fonts/LICENSE-Phosphor.txt`)
-//! Noto Sans Hebrew and Noto Sans Arabic (OFL; see the matching license files).
+//! and Noto Sans Hebrew (OFL, see `assets/fonts/NotoSansHebrew-OFL.txt`).
 //!
 //! egui's default fonts lack most symbol glyphs and all Hebrew letters, so
 //! icons and Hebrew come from these fonts, registered as fallbacks.
@@ -14,8 +14,6 @@ const FILL_NAME: &str = "phosphor-fill";
 const FILL_FONT: &[u8] = include_bytes!("../assets/fonts/Phosphor-Fill.ttf");
 const HEBREW_NAME: &str = "noto-sans-hebrew";
 const HEBREW_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansHebrew-Regular.ttf");
-const ARABIC_NAME: &str = "noto-sans-arabic";
-const ARABIC_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
 
 /// The filled icon weight, used for colorful tiles.
 pub fn fill(size: f32) -> egui::FontId {
@@ -86,17 +84,12 @@ pub fn install(ctx: &egui::Context) {
         HEBREW_NAME.to_owned(),
         Arc::new(egui::FontData::from_static(HEBREW_FONT)),
     );
-    fonts.font_data.insert(
-        ARABIC_NAME.to_owned(),
-        Arc::new(egui::FontData::from_static(ARABIC_FONT)),
-    );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let keys = fonts.families.entry(family).or_default();
         // Second, so the text font still wins for ordinary characters.
         keys.insert(keys.len().min(1), FONT_NAME.to_owned());
         // Last: it only has to supply the letters no other font has.
         keys.push(HEBREW_NAME.to_owned());
-        keys.push(ARABIC_NAME.to_owned());
     }
     fonts.font_data.insert(
         FILL_NAME.to_owned(),
@@ -213,7 +206,7 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .textures_delta
             .clear();
-        let mut texts: Vec<String> = ["en", "es", "fr", "de", "he", "ru", "ar"]
+        let mut texts: Vec<String> = ["en", "es", "fr", "de", "he", "ru"]
             .iter()
             .flat_map(|code| {
                 let path = format!("{}/locales/{code}.json", env!("CARGO_MANIFEST_DIR"));
@@ -240,27 +233,4 @@ mod tests {
             "characters without a glyph: {missing:?}"
         );
     }
-
-    #[test]
-    fn bundled_arabic_font_shapes_joined_letters() {
-        let ctx = egui::Context::default();
-        install(&ctx);
-        ctx.run_ui(egui::RawInput::default(), |_| {})
-            .textures_delta
-            .clear();
-        let (joined, separate) = ctx.fonts_mut(|fonts| {
-            let font = egui::FontId::proportional(20.0);
-            let joined = fonts
-                .layout_no_wrap("ببب".to_owned(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x;
-            let single = fonts
-                .layout_no_wrap("ب".to_owned(), font, egui::Color32::WHITE)
-                .size()
-                .x;
-            (joined, single * 3.0)
-        });
-        assert!(joined < separate * 0.8, "Arabic letters did not join: {joined} vs {separate}");
-    }
-
 }

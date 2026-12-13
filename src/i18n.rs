@@ -249,6 +249,17 @@ mod tests {
     }
 
     #[test]
+    fn arabic_translation_covers_every_english_key() {
+        let en = &catalogs()[FALLBACK];
+        let ar_index = LOCALES.iter().position(|(code, _)| *code == "ar").unwrap();
+        let ar = &catalogs()[ar_index];
+        let missing: Vec<_> = en.keys().filter(|key| !ar.contains_key(*key)).collect();
+        assert!(missing.is_empty(), "missing Arabic translations: {missing:?}");
+        assert!(ar.values().all(|text| !text.trim().is_empty()));
+        assert_eq!(ar.get("language.name").map(String::as_str), Some("العربية"));
+    }
+
+    #[test]
     fn collage_translations_cover_all_languages() {
         let en = &catalogs()[FALLBACK];
         for ((code, _), map) in LOCALES.iter().zip(catalogs()).skip(1) {
