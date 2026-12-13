@@ -259,7 +259,11 @@ mod tests {
             "missing Arabic translations: {missing:?}"
         );
         assert!(ar.values().all(|text| !text.trim().is_empty()));
-        assert_eq!(ar.get("language.name").map(String::as_str), Some("العربية"));
+        assert_eq!(
+            ar.get("language.name")
+                .map(|name| name.trim_start_matches(RTL_MARK)),
+            Some("العربية")
+        );
     }
 
     #[test]
