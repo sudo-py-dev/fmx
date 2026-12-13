@@ -32,6 +32,7 @@ install -Dm644 "$repo/assets/fonts/NotoSansHebrew-OFL.txt" "$root/usr/share/doc/
 
 # FMX searches tools/bin beside its executable; keep the bundled tools under this directory.
 # Keep the Arabic build separate from the official app's settings, logs and process identity.
+mkdir -p "$root/usr/bin"
 cat > "$root/usr/bin/fmx-arabic" <<'LAUNCHER'
 #!/bin/sh
 set -eu
