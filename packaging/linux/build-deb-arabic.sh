@@ -27,6 +27,8 @@ done
 install -Dm644 "$repo/README.md" "$root/usr/share/doc/fmx-arabic/README.md"
 install -Dm644 "$repo/LICENSE-MIT" "$root/usr/share/doc/fmx-arabic/copyright"
 install -Dm644 "$repo/packaging/THIRD-PARTY-NOTICES.md" "$root/usr/share/doc/fmx-arabic/THIRD-PARTY-NOTICES.md"
+install -Dm644 "$repo/assets/fonts/NotoSansArabic-OFL.txt" "$root/usr/share/doc/fmx-arabic/NotoSansArabic-OFL.txt"
+install -Dm644 "$repo/assets/fonts/NotoSansHebrew-OFL.txt" "$root/usr/share/doc/fmx-arabic/NotoSansHebrew-OFL.txt"
 
 # FMX searches tools/bin beside its executable; keep the bundled tools under this directory.
 # Keep the Arabic build separate from the official app's settings, logs and process identity.
