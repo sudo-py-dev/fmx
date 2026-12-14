@@ -104,7 +104,6 @@ fn system_language() -> String {
         0x0a => "es",
         0x0c => "fr",
         0x0d => "he",
-        0x01 => "ar",
         0x19 => "ru",
         _ => "en",
     }
@@ -165,6 +164,15 @@ fn language_index(locale: &str) -> usize {
         .unwrap_or(FALLBACK)
 }
 
+fn system_language_index(locale: &str) -> usize {
+    let index = language_index(locale);
+    if LOCALES[index].0 == "ar" {
+        FALLBACK
+    } else {
+        index
+    }
+}
+
 /// Available languages as (code, native name).
 pub fn languages() -> Vec<(&'static str, &'static str)> {
     LOCALES
@@ -180,8 +188,7 @@ pub fn languages() -> Vec<(&'static str, &'static str)> {
 /// Switches the UI language; `None` follows the system locale. Unknown
 /// codes fall back to English.
 pub fn set_language(code: Option<&str>) {
-    let wanted = code.map_or_else(system_language, str::to_owned);
-    let index = language_index(&wanted);
+    let index = code.map_or_else(|| system_language_index(&system_language()), language_index);
     ACTIVE.store(index, Ordering::Relaxed);
 }
 
@@ -324,6 +331,13 @@ mod tests {
         ] {
             assert_eq!(LOCALES[language_index(locale)].0, expected);
         }
+    }
+
+    #[test]
+    fn arabic_system_locale_keeps_the_upstream_english_fallback() {
+        assert_eq!(LOCALES[language_index("ar-EG")].0, "ar");
+        assert_eq!(LOCALES[system_language_index("ar-EG")].0, "en");
+        assert_eq!(LOCALES[system_language_index("fr_FR")].0, "fr");
     }
 
     #[test]

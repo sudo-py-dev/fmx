@@ -47,10 +47,7 @@ mod widgets;
 
 use eframe::egui;
 
-const APP_ID: &str = match option_env!("FMX_APP_ID") {
-    Some(id) => id,
-    None => "fmx",
-};
+const APP_ID: &str = "fmx";
 const INITIAL_SIZE: [f32; 2] = [1120.0, 760.0];
 const MIN_SIZE: [f32; 2] = [760.0, 520.0];
 
