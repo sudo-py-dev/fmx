@@ -33,6 +33,12 @@ FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 - License: SIL Open Font License 1.1, see `assets/fonts/NotoSansHebrew-OFL.txt`
   in the FMX source repository.
 
+## Noto Sans Arabic (built into `fmx`)
+
+- From <https://github.com/notofonts/arabic>.
+- License: SIL Open Font License 1.1, see `assets/fonts/NotoSansArabic-OFL.txt`
+  in the FMX source repository and the matching license file in the installed package.
+
 ## egui, epaint and winit forks (built into `fmx`)
 
 - The egui family (egui, epaint, emath, ecolor, eframe, egui-winit, egui-wgpu,
