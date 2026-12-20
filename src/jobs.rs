@@ -318,7 +318,7 @@ impl<'a> OutputAllocator<'a> {
 
 /// Sortable local capture time, with milliseconds and filesystem-safe separators.
 /// `allocate_output` also handles captures queued in the same millisecond.
-fn capture_stem(prefix: &str, at: &jiff::Zoned) -> String {
+fn capture_stem(prefix: &str, at: &jiff::ZonedDateTime) -> String {
     format!("{prefix}_{}", at.strftime("%Y-%m-%d_%H-%M-%S%.3f"))
 }
 
@@ -432,7 +432,7 @@ pub fn plan_jobs(
                 .map_or_else(|| default_dir("Pictures"), Path::to_path_buf);
             let output = allocate_output(
                 &dir,
-                &capture_stem("screenshot", &jiff::Zoned::now()),
+                &capture_stem("screenshot", &jiff::ZonedDateTime::now()),
                 "",
                 Some(sel.options.screenshot.format.ext()),
                 claimed,
@@ -454,7 +454,7 @@ pub fn plan_jobs(
                     } else {
                         "screen_recording"
                     },
-                    &jiff::Zoned::now(),
+                    &jiff::ZonedDateTime::now(),
                 ),
                 "",
                 Some(if audio {
@@ -650,7 +650,7 @@ mod tests {
         let at = "2026-10-30T09:05:07.123+02:00"
             .parse::<jiff::Timestamp>()
             .unwrap()
-            .to_zoned(jiff::tz::TimeZone::system());
+            .to_zoned_datetime(jiff::tz::TimeZone::system());
         for prefix in ["screen_recording", "screenshot"] {
             let stem = capture_stem(prefix, &at);
             assert_eq!(
@@ -676,7 +676,7 @@ mod tests {
         let at = "2026-10-30T09:05:07.123+02:00"
             .parse::<jiff::Timestamp>()
             .unwrap()
-            .to_zoned(jiff::tz::TimeZone::UTC);
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         assert_eq!(
             capture_stem("screenshot", &at),
             "screenshot_2026-10-30_07-05-07.123"
