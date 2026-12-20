@@ -265,7 +265,10 @@ mod tests {
             missing.is_empty(),
             "missing Arabic translations: {missing:?}"
         );
-        assert!(ar.values().all(|text| !text.trim().is_empty()));
+        assert!(
+            ar.values()
+                .all(|text| !text.trim_start_matches(RTL_MARK).trim().is_empty())
+        );
         assert_eq!(
             ar.get("language.name")
                 .map(|name| name.trim_start_matches(RTL_MARK)),
