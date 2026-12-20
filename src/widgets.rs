@@ -902,7 +902,8 @@ pub const FLAG_SIZE: Vec2 = Vec2::new(22.0, 15.0);
 /// The flag artwork: `assets/flags/<code>.svg` is the source, the PNG next to
 /// it is that SVG rendered at 3x, so flags look the same on every system
 /// (flag emoji are missing on Windows) without an SVG renderer in the app.
-const FLAGS: [(&str, &[u8]); 6] = [
+const FLAGS: [(&str, &[u8]); 7] = [
+    ("ar", include_bytes!("../assets/flags/ar.png")),
     ("de", include_bytes!("../assets/flags/de.png")),
     ("en", include_bytes!("../assets/flags/en.png")),
     ("es", include_bytes!("../assets/flags/es.png")),

@@ -20,10 +20,11 @@ const LOCALES: &[(&str, &str)] = &[
     ("fr", include_str!("../locales/fr.json")),
     ("de", include_str!("../locales/de.json")),
     ("he", include_str!("../locales/he.json")),
+    ("ar", include_str!("../locales/ar.json")),
     ("ru", include_str!("../locales/ru.json")),
 ];
 /// Languages written right to left.
-const RTL_LANGUAGES: &[&str] = &["he"];
+const RTL_LANGUAGES: &[&str] = &["he", "ar"];
 /// Sets the base direction of a right-to-left string (Unicode U+200F).
 pub const RTL_MARK: char = '\u{200F}';
 const FALLBACK: usize = 0;
@@ -163,6 +164,15 @@ fn language_index(locale: &str) -> usize {
         .unwrap_or(FALLBACK)
 }
 
+fn system_language_index(locale: &str) -> usize {
+    let index = language_index(locale);
+    if LOCALES[index].0 == "ar" {
+        FALLBACK
+    } else {
+        index
+    }
+}
+
 /// Available languages as (code, native name).
 pub fn languages() -> Vec<(&'static str, &'static str)> {
     LOCALES
@@ -178,8 +188,7 @@ pub fn languages() -> Vec<(&'static str, &'static str)> {
 /// Switches the UI language; `None` follows the system locale. Unknown
 /// codes fall back to English.
 pub fn set_language(code: Option<&str>) {
-    let wanted = code.map_or_else(system_language, str::to_owned);
-    let index = language_index(&wanted);
+    let index = code.map_or_else(|| system_language_index(&system_language()), language_index);
     ACTIVE.store(index, Ordering::Relaxed);
 }
 
@@ -247,6 +256,24 @@ mod tests {
     }
 
     #[test]
+    fn arabic_translation_covers_every_english_key() {
+        let en = &catalogs()[FALLBACK];
+        let ar_index = LOCALES.iter().position(|(code, _)| *code == "ar").unwrap();
+        let ar = &catalogs()[ar_index];
+        let missing: Vec<_> = en.keys().filter(|key| !ar.contains_key(*key)).collect();
+        assert!(
+            missing.is_empty(),
+            "missing Arabic translations: {missing:?}"
+        );
+        assert!(ar.values().all(|text| !text.trim().is_empty()));
+        assert_eq!(
+            ar.get("language.name")
+                .map(|name| name.trim_start_matches(RTL_MARK)),
+            Some("العربية")
+        );
+    }
+
+    #[test]
     fn collage_translations_cover_all_languages() {
         let en = &catalogs()[FALLBACK];
         for ((code, _), map) in LOCALES.iter().zip(catalogs()).skip(1) {
@@ -294,6 +321,7 @@ mod tests {
     fn regional_languages_and_english_fallback() {
         for (locale, expected) in [
             ("he-IL", "he"),
+            ("ar-EG", "ar"),
             ("iw_IL", "he"),
             ("FR_ca.UTF-8", "fr"),
             ("ru-RU", "ru"),
@@ -303,6 +331,13 @@ mod tests {
         ] {
             assert_eq!(LOCALES[language_index(locale)].0, expected);
         }
+    }
+
+    #[test]
+    fn arabic_system_locale_keeps_the_upstream_english_fallback() {
+        assert_eq!(LOCALES[language_index("ar-EG")].0, "ar");
+        assert_eq!(LOCALES[system_language_index("ar-EG")].0, "en");
+        assert_eq!(LOCALES[system_language_index("fr_FR")].0, "fr");
     }
 
     #[test]
