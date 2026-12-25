@@ -1997,10 +1997,8 @@ pub fn record(
             "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
         ]))
     };
-    if matches!(rec.format, RecordFormat::Mp4 | RecordFormat::Mov) {
-        // The index goes first, so the file starts playing before it is all read.
-        args = args.flag("-movflags", "+faststart");
-    }
+    // No `+faststart`: it rewrites the whole file after Stop, which takes
+    // minutes for a long recording, and the file plays just as well without.
     args = match audio_map {
         Some(map) => {
             let codec = if webm {
@@ -2804,19 +2802,19 @@ mod tests {
         );
     }
 
+    /// Moving the index to the front rewrites the whole file: 129 seconds for
+    /// 3 GB, long after Stop was pressed.
     #[test]
-    fn mp4_recordings_start_playing_early() {
-        let rec = RecordOptions {
-            format: RecordFormat::Mp4,
-            ..RecordOptions::default()
-        };
-        let p = record(
-            Path::new("/o/rec.mp4"),
-            &rec,
-            &Capture::Desktop { area: None },
-            &[],
-        );
-        assert!(p.args.iter().any(|a| a == "+faststart"));
+    fn stopping_a_recording_does_not_rewrite_it() {
+        for format in [RecordFormat::Mp4, RecordFormat::Mov] {
+            let rec = RecordOptions {
+                format,
+                ..RecordOptions::default()
+            };
+            let screen = Capture::Desktop { area: None };
+            let p = record(Path::new("/o/rec"), &rec, &screen, &[]);
+            assert!(!p.args.iter().any(|a| a == "+faststart"));
+        }
     }
 
     #[test]

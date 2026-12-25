@@ -309,6 +309,8 @@
   "error.list_too_big": "El archivo de la lista de tareas es demasiado grande.",
   "error.no_output": "El programa terminó sin generar ningún archivo.",
   "error.no_tracks": "No se encontraron pistas de audio en el disco.",
+  "error.recording_cut": "La grabación terminó antes de tiempo. Se guardó todo lo grabado hasta entonces.",
+  "error.tracks_failed": "No se pudieron leer estas pistas: {tracks}. Las demás se guardaron.",
   "error.invalid_rect": "El rectángulo queda fuera del fotograma.",
   "error.not_cso": "No es una imagen CSO.",
   "error.corrupt_cso": "La imagen CSO está dañada.",

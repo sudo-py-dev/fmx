@@ -309,6 +309,8 @@
   "error.list_too_big": "Le fichier de liste de tâches est trop volumineux.",
   "error.no_output": "Le programme s’est terminé sans produire de fichier.",
   "error.no_tracks": "Aucune piste audio trouvée sur le disque.",
+  "error.recording_cut": "L’enregistrement s’est arrêté trop tôt. Tout ce qui avait été enregistré a été sauvegardé.",
+  "error.tracks_failed": "Impossible de lire ces pistes : {tracks}. Les autres ont été enregistrées.",
   "error.invalid_rect": "Le rectangle sort de l’image.",
   "error.not_cso": "Ce n’est pas une image CSO.",
   "error.corrupt_cso": "L’image CSO est endommagée.",

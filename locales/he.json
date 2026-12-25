@@ -309,6 +309,8 @@
   "error.list_too_big": "קובץ רשימת המשימות גדול מדי.",
   "error.no_output": "התוכנה הסתיימה בלי ליצור קובץ.",
   "error.no_tracks": "לא נמצאו רצועות שמע בתקליטור.",
+  "error.recording_cut": "ההקלטה הסתיימה מוקדם מהצפוי. כל מה שהוקלט עד אז נשמר.",
+  "error.tracks_failed": "לא ניתן לקרוא את הרצועות האלה: {tracks}. השאר נשמרו.",
   "error.invalid_rect": "המלבן נמצא מחוץ לתמונת הווידאו.",
   "error.not_cso": "זה אינו קובץ CSO.",
   "error.corrupt_cso": "קובץ ה-CSO פגום.",

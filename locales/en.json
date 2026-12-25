@@ -309,6 +309,8 @@
   "error.list_too_big": "The task list file is too large.",
   "error.no_output": "The program finished without producing a file.",
   "error.no_tracks": "No audio tracks were found on the disc.",
+  "error.recording_cut": "The recording ended early. Everything recorded until then was saved.",
+  "error.tracks_failed": "Could not read these tracks: {tracks}. The others were saved.",
   "error.invalid_rect": "The rectangle lies outside the video frame.",
   "error.not_cso": "This is not a CSO image.",
   "error.corrupt_cso": "The CSO image is damaged.",

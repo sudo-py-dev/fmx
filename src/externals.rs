@@ -228,6 +228,15 @@ impl Toolbox {
         Self { paths, encoders }
     }
 
+    /// A toolbox where `program` stands in for ffmpeg.
+    #[cfg(all(test, unix))]
+    pub fn with_ffmpeg(program: PathBuf) -> Self {
+        Self {
+            paths: HashMap::from([(External::Ffmpeg, program)]),
+            encoders: HashSet::new(),
+        }
+    }
+
     pub fn get(&self, ext: External) -> Option<&Path> {
         self.paths.get(&ext).map(PathBuf::as_path)
     }

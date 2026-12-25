@@ -33,6 +33,7 @@ mod plan;
 mod preview;
 mod probe;
 mod process;
+mod publish;
 mod queue;
 #[cfg(target_os = "linux")]
 mod screencast;

@@ -91,6 +91,10 @@ pub enum JobError {
     NoOutput,
     /// The screen recorder could not start; the message says why.
     Recorder(String),
+    /// A recording ended early, and what it had by then was saved.
+    RecordingCut(Box<JobError>),
+    /// These CD tracks could not be read; the others were saved.
+    TracksFailed(String),
 }
 
 impl JobError {
@@ -127,6 +131,10 @@ impl fmt::Display for JobError {
             )),
             Self::NoOutput => f.write_str(tr("error.no_output")),
             Self::Recorder(e) => f.write_str(e),
+            Self::RecordingCut(e) => write!(f, "{}\n{e}", tr("error.recording_cut")),
+            Self::TracksFailed(tracks) => {
+                f.write_str(&trf("error.tracks_failed", &[("tracks", tracks)]))
+            }
         }
     }
 }

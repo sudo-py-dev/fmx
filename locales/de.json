@@ -309,6 +309,8 @@
   "error.list_too_big": "Die Auftragsliste ist zu groß.",
   "error.no_output": "Das Programm wurde beendet, ohne eine Datei zu erzeugen.",
   "error.no_tracks": "Auf der CD wurden keine Audiotitel gefunden.",
+  "error.recording_cut": "Die Aufnahme endete vorzeitig. Alles bis dahin Aufgenommene wurde gespeichert.",
+  "error.tracks_failed": "Diese Titel konnten nicht gelesen werden: {tracks}. Die übrigen wurden gespeichert.",
   "error.invalid_rect": "Das Rechteck liegt außerhalb des Bildes.",
   "error.not_cso": "Dies ist kein CSO-Abbild.",
   "error.corrupt_cso": "Das CSO-Abbild ist beschädigt.",

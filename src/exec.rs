@@ -22,6 +22,7 @@ use crate::options::{RecordArea, RecordOptions, ScreenRect, ScreenshotOptions};
 use crate::pdfgen;
 use crate::plan::{self, BLURAY_PROTOCOL, CD_DEMUXER, Capture, DVD_DEMUXER, Input, PlanError};
 use crate::process::{self, RunError, StopMode, Watch};
+use crate::publish;
 use crate::sheet;
 
 /// Whether this ffmpeg takes `-thread_queue_size` on an input. FFmpeg 9.1
@@ -123,56 +124,45 @@ pub fn execute_with_detail(
     let mut staged = spec.clone();
     staged.output = staging.path().join(name);
     // Only the private staging folder is removed on failure or cancellation.
-    run_tool(&staged, toolbox, cancel, &mut on_progress, &mut on_detail)?;
+    let result = run_tool(&staged, toolbox, cancel, &mut on_progress, &mut on_detail);
+    // A recording or a CD that stopped early cannot simply be made again.
+    let unfinished = match result {
+        Ok(()) => None,
+        Err(error) if is_worth_keeping(spec.tool, &staged.output) => Some(error),
+        Err(error) => return Err(error),
+    };
     if !staged.output.exists() {
         return Err(JobError::NoOutput);
     }
-    // Include companion files produced by tools such as pdftohtml.
-    for entry in std::fs::read_dir(staging.path()).map_err(JobError::Io)? {
-        let entry = entry.map_err(JobError::Io)?;
-        publish_output(&entry.path(), &parent.join(entry.file_name())).map_err(JobError::Io)?;
-    }
-    on_progress(1.0);
-    Ok(())
-}
-
-/// Publishes without replacing an existing destination, including dangling links.
-/// A publish error can leave completed files, but never deletes destination data.
-fn publish_output(source: &Path, target: &Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(source)?.file_type();
-    if kind.is_file() {
-        // Staging is on the same filesystem. Linking is atomic and fails if the
-        // destination exists; unlike rename, it cannot overwrite another file.
-        match std::fs::hard_link(source, target) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-            // FAT/exFAT and some network filesystems cannot create hard links.
-            Err(_) => copy_output_exclusive(source, target),
+    // Includes companion files produced by tools such as pdftohtml.
+    publish::publish_all(staging.path(), parent).map_err(JobError::Io)?;
+    match unfinished {
+        None => {
+            on_progress(1.0);
+            Ok(())
         }
-    } else if kind.is_dir() {
-        std::fs::create_dir(target)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            publish_output(&entry.path(), &target.join(entry.file_name()))?;
+        Some(error) if matches!(spec.tool, Tool::Record | Tool::RecordAudio) => {
+            Err(JobError::RecordingCut(Box::new(error)))
         }
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "conversion produced a symlink or special file",
-        ))
+        Some(error) => Err(error),
     }
 }
 
-fn copy_output_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
-    let mut input = std::fs::File::open(source)?;
-    // Exclusive creation also rejects dangling links and late collisions.
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)?;
-    std::io::copy(&mut input, &mut output)?;
-    output.sync_all()
+/// A recording smaller than this holds a file header and nothing to play.
+const MIN_RECORDING_BYTES: u64 = 4096;
+
+/// Whether a job that failed or was stopped left something that cannot be
+/// made again by starting it once more, or only with much waiting.
+fn is_worth_keeping(tool: Tool, output: &Path) -> bool {
+    match tool {
+        Tool::Record | Tool::RecordAudio => {
+            std::fs::metadata(output).is_ok_and(|m| m.is_file() && m.len() >= MIN_RECORDING_BYTES)
+        }
+        Tool::CdToAudio => {
+            std::fs::read_dir(output).is_ok_and(|mut tracks| tracks.next().is_some())
+        }
+        _ => false,
+    }
 }
 
 fn need(toolbox: &Toolbox, ext: External) -> Result<&Path, JobError> {
@@ -908,18 +898,115 @@ fn rip_cd(
     std::fs::create_dir_all(&spec.output).map_err(JobError::Io)?;
     let total: f64 = info.chapters.iter().map(|(s, e)| e - s).sum();
     let mut done = 0.0;
+    let mut failed = Vec::new();
+    let mut first_error = None;
     let ext = spec.options.cd_audio_format.ext();
     for (n, &track) in info.chapters.iter().enumerate() {
         let output = spec.output.join(format!("Track {:02}.{ext}", n + 1));
         let plan = plan::cd_track(device, track, &output, &spec.options);
         let length = track.1 - track.0;
-        ffmpeg::run(ffmpeg, &plan, cancel, |p| {
+        let result = ffmpeg::run(ffmpeg, &plan, cancel, |p| {
             on_progress(((done + f64::from(p) * length) / total) as f32);
-        })
-        .map_err(JobError::Run)?;
+        });
         done += length;
+        let Err(error) = result else { continue };
+        // Half a track must not look like a finished one.
+        let _ = std::fs::remove_file(&output);
+        if matches!(error, RunError::Cancelled) {
+            return Err(JobError::Run(error));
+        }
+        tracing::warn!(track = n + 1, %error, "could not read a CD track");
+        failed.push((n + 1).to_string());
+        first_error.get_or_insert(error);
     }
-    Ok(())
+    match first_error {
+        None => Ok(()),
+        Some(error) if failed.len() == info.chapters.len() => Err(JobError::Run(error)),
+        Some(_) => Err(JobError::TracksFailed(failed.join(", "))),
+    }
+}
+
+/// Jobs that end early, with a script standing in for ffmpeg.
+#[cfg(all(test, target_os = "linux"))]
+mod early_end_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn run_with_script(tool: Tool, script: &str) -> (tempfile::TempDir, Result<(), JobError>) {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("ffmpeg");
+        std::fs::write(&program, format!("#!/bin/bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = crate::options::Options::default();
+        options.sound_record.countdown = false;
+        let output = dir.path().join(match tool {
+            Tool::CdToAudio => "cd_tracks",
+            _ => "recording.m4a",
+        });
+        let spec = JobSpec {
+            tool,
+            inputs: vec![dir.path().join("cd")],
+            url: None,
+            output,
+            options,
+        };
+        let toolbox = Toolbox::with_ffmpeg(program);
+        let result = execute(&spec, &toolbox, &AtomicBool::new(false), |_| {});
+        (dir, result)
+    }
+
+    /// The last argument is the file to write.
+    const WRITE: &str = "for out; do :; done; out=${out#file:}; head -c 9000 /dev/zero > \"$out\"";
+
+    #[test]
+    fn a_recording_that_breaks_off_is_kept() {
+        let (dir, result) = run_with_script(Tool::RecordAudio, &format!("{WRITE}; exit 1"));
+        assert!(result.is_err(), "it did not end well, and says so");
+        let kept = std::fs::metadata(dir.path().join("recording.m4a")).expect("kept");
+        assert_eq!(kept.len(), 9000);
+    }
+
+    #[test]
+    fn one_bad_cd_track_does_not_throw_away_the_others() {
+        let script = format!(
+            "if [[ \"$*\" != *Track* ]]; then
+               echo '  Duration: 00:00:30.00, start: 0.0, bitrate: 1411 kb/s' >&2
+               for n in 0 1 2; do
+                 echo \"    Chapter #0:$n: start $((n * 10)).000000, end $((n * 10 + 10)).000000\" >&2
+               done
+               echo '  Stream #0:0: Audio: pcm_s16le, 44100 Hz, stereo, s16, 1411 kb/s' >&2
+               exit 1
+             fi
+             {WRITE}
+             [[ \"$*\" != *'Track 02'* ]]"
+        );
+        let (dir, result) = run_with_script(Tool::CdToAudio, &script);
+        assert!(result.is_err(), "the bad track is reported");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path().join("cd_tracks"))
+            .expect("finished tracks are kept")
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[0].starts_with("Track 01") && names[1].starts_with("Track 03"));
+    }
+
+    #[test]
+    fn finished_files_are_as_readable_as_any_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.png");
+        image::RgbImage::new(8, 8).save(&input).unwrap();
+        let spec = JobSpec {
+            tool: Tool::ToImage(crate::catalog::ImageFormat::Bmp),
+            inputs: vec![input.clone()],
+            url: None,
+            output: dir.path().join("photo.bmp"),
+            options: Default::default(),
+        };
+        execute(&spec, &Toolbox::default(), &AtomicBool::new(false), |_| {}).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&spec.output), mode(&input));
+    }
 }
 
 /// End-to-end runs against real programs. Skipped unless `FMX_FFMPEG` points
@@ -2724,10 +2811,10 @@ mod security_tests {
         let source = dir.path().join("source");
         let target = dir.path().join("target");
         std::fs::write(&source, b"converted").unwrap();
-        copy_output_exclusive(&source, &target).unwrap();
+        publish::copy_exclusive(&source, &target).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"converted");
         std::fs::write(&source, b"replacement").unwrap();
-        assert!(copy_output_exclusive(&source, &target).is_err());
+        assert!(publish::copy_exclusive(&source, &target).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"converted");
     }
 
@@ -2738,12 +2825,12 @@ mod security_tests {
         let target = dir.path().join("target");
         std::fs::write(&source, b"new").unwrap();
         std::fs::write(&target, b"keep").unwrap();
-        assert!(publish_output(&source, &target).is_err());
+        assert!(publish::publish(&source, &target).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
         std::fs::remove_file(&target).unwrap();
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("unrelated"), b"keep").unwrap();
-        assert!(publish_output(&source, &target).is_err());
+        assert!(publish::publish(&source, &target).is_err());
         assert_eq!(std::fs::read(target.join("unrelated")).unwrap(), b"keep");
     }
 
@@ -2793,9 +2880,9 @@ mod security_tests {
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("page.png"), b"image").unwrap();
         let target = dir.path().join("target");
-        publish_output(&source, &target).unwrap();
+        publish::publish(&source, &target).unwrap();
         assert_eq!(std::fs::read(target.join("page.png")).unwrap(), b"image");
-        assert!(publish_output(&source, &target).is_err());
+        assert!(publish::publish(&source, &target).is_err());
     }
 
     #[cfg(unix)]
@@ -2805,11 +2892,11 @@ mod security_tests {
         let source = dir.path().join("source");
         let target = dir.path().join("target");
         std::os::unix::fs::symlink("missing", &source).unwrap();
-        assert!(publish_output(&source, &target).is_err());
+        assert!(publish::publish(&source, &target).is_err());
         std::fs::remove_file(&source).unwrap();
         std::fs::write(&source, b"new").unwrap();
         std::os::unix::fs::symlink("other-missing", &target).unwrap();
-        assert!(publish_output(&source, &target).is_err());
+        assert!(publish::publish(&source, &target).is_err());
         assert!(
             std::fs::symlink_metadata(&target)
                 .unwrap()
