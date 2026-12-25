@@ -1,30 +1,32 @@
 ## What's new
 
-### Interface
-- Icons on the Settings language list (a flag for each language) and on the Appearance buttons.
-- A 3-step welcome guide for new users.
-- Tool cards are wider, so German, French, Russian and Spanish names are no longer cut off.
-- The tool page header shows the first sentence of the description. Hover for the full text.
-- The action bar status is one short line.
-- In narrow windows the sidebar becomes an icon rail.
-- Hebrew e-book cards show their format (EPUB, MOBI and so on).
-- A Retry button on each failed job in the queue.
+### Arabic
+- FMX is now available in Arabic, with a mirrored layout. Choose it in Settings → General.
+- In Hebrew and Arabic, numbers stay beside their units, and drop-downs and scroll bars are mirrored.
 
-### Fixes
-- "Shut down when done" no longer fires while new work is running, or after failures.
-- Settings that cannot be read are kept instead of being replaced by defaults.
-- Retry gives a job a new output name when the old one is taken.
-- Right-click menu changes no longer overlap.
-- Screen recording works with FFmpeg 9.1.
+### Nothing gets lost
+- Stopping a long recording keeps it.
+- FMX asks before closing while jobs are unfinished.
+- The queue keeps working while the window is minimized.
+- One unreadable CD track no longer throws away the others.
+- Cancel and Stop end downloads and picture jobs completely.
 
-### Image presets for each format
-- Set your own quality (1-100) and maximum width for each image format with the
-  **Configure preset** button in the image tools.
+### Video and sound
+- Phone and camera videos with extra tracks, portrait videos and odd sizes convert correctly.
+- Joining clips keeps the sound when one of them is silent.
+- Normalize works with more sound rates.
 
-### Security and maintenance
-- FFmpeg 9.1 and yt-dlp 2026.12.06, with a weekly check for newer tool versions.
-- FFmpeg is limited to the file, pipe and capture protocols it needs.
-- Update dependencies.
+### Pictures and documents
+- Phone photos stay upright, and long picture strips are no longer cut off.
+- PDFs made by FMX show Hebrew and Arabic text.
+- Spreadsheets become PDFs with every row, and with readable dates and percentages.
+- Old text files and subtitles open in the right encoding.
+
+### Window
+- Slow network disks and open file dialogs no longer freeze the window.
+- The welcome guide fits small windows in every language.
+- Text on selected choices is easier to read in dark mode.
+- New files go to the Downloads, Pictures, Videos and Music folders your desktop uses.
 
 ## Download
 
