@@ -28,6 +28,7 @@ use crate::i18n::{self, tr, trf};
 use crate::icons;
 use crate::instance;
 use crate::jobs::{self, JobSpec, OutputAllocator, Selection, plan_jobs};
+use crate::leaving::{self, Leaving};
 use crate::options::{
     self, Channels, Corner, DownloadKind, Edit, FrameMode, HwAccel, MixLayout, Options, Quality,
     Rect, Resolution, Rotation, SlideTransition,
@@ -331,6 +332,10 @@ pub struct FmxApp {
     /// Whether the welcome guide's last page adds the right-click menu, while
     /// that page still offers it (on the first start only).
     welcome_shell_offer: Option<bool>,
+    /// FMX was told to close or update and waits for the answer (see `leaving`).
+    leaving: Option<Leaving>,
+    /// Closing was confirmed, or there is nothing left to ask.
+    may_close: bool,
 }
 
 /// How FMX was started.
@@ -443,6 +448,8 @@ impl FmxApp {
             shell_menu: shell::is_registered(),
             welcome_step: (!settings.welcome_seen && !self_test).then_some(0),
             welcome_shell_offer: None,
+            leaving: None,
+            may_close: false,
             settings,
         };
         let due = now_secs().saturating_sub(app.settings.last_update_check)
@@ -500,6 +507,9 @@ impl FmxApp {
                     trf("preset.deleted", &[("name", &"Compress for email")]),
                     tr("action.undo"),
                 );
+            }
+            if crate::devshot::wants_menu("leaving") {
+                app.leaving = Some(Leaving::Close);
             }
             if crate::devshot::wants_menu("save_preset") {
                 app.preset_dialog = Some(PresetDialog {
@@ -1372,14 +1382,20 @@ impl FmxApp {
         if counts.running + counts.queued > 0 {
             self.shutdown_at = None;
         }
+        if let Some(at) = self.shutdown_at {
+            if Instant::now() >= at {
+                self.shutdown_at = None;
+                self.after_done = AfterDone::Nothing;
+                power_off();
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// Counts down to shutting the computer down, with a way out.
+    fn shutdown_window(&mut self, ctx: &egui::Context) {
         let Some(at) = self.shutdown_at else { return };
         let left = at.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            self.shutdown_at = None;
-            self.after_done = AfterDone::Nothing;
-            power_off();
-            return;
-        }
         let mut cancel = false;
         egui::Window::new(tr("shutdown.title"))
             .collapsible(false)
@@ -1403,7 +1419,59 @@ impl FmxApp {
             self.shutdown_at = None;
             self.after_done = AfterDone::Nothing;
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    // ── Closing ─────────────────────────────────────────────────────────
+
+    /// Closing the window stops the jobs, so ask first while there are any.
+    fn catch_close(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if !closing || self.may_close || self.queue.is_idle() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // The question has to be seen, also when closed from the taskbar.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.leaving = Some(Leaving::Close);
+    }
+
+    fn leaving_window(&mut self, ctx: &egui::Context) {
+        let Some(leaving) = self.leaving.clone() else {
+            return;
+        };
+        let counts = self.queue.counts();
+        let unfinished = counts.running + counts.queued;
+        let answer = if unfinished == 0 {
+            Some(leaving::Answer::Leave)
+        } else {
+            leaving::ask(ctx, dialog_box(ctx, "leaving_dialog"), unfinished)
+        };
+        match answer {
+            None => {}
+            Some(leaving::Answer::Stay) => self.leaving = None,
+            Some(leaving::Answer::Leave) => {
+                self.leaving = None;
+                self.run_stopped = true;
+                self.queue.cancel_all();
+                self.leave(leaving, ctx);
+            }
+        }
+    }
+
+    fn leave(&mut self, leaving: Leaving, ctx: &egui::Context) {
+        match leaving {
+            Leaving::Close => {}
+            Leaving::Restart => {
+                if let Err(e) = update::relaunch() {
+                    self.update = UpdateState::Failed(e.to_string());
+                    return;
+                }
+            }
+            Leaving::Update(release) => return self.start_update_download(release, ctx),
+        }
+        self.may_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     // ── Toolbar ─────────────────────────────────────────────────────────
@@ -4943,6 +5011,7 @@ impl FmxApp {
             UpdateState::Downloading { release, rx, .. } => match rx.try_recv() {
                 Ok(Ok(outcome)) => {
                     if outcome == update::Installed::QuitForInstaller {
+                        self.may_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     UpdateState::Installed(release.clone(), outcome)
@@ -5052,6 +5121,12 @@ impl FmxApp {
                 }
             });
         match action {
+            // The Windows setup closes FMX when it is ready, so ask before.
+            Some(UpdateAction::Download(release))
+                if release.kind == update::InstallKind::WindowsSetup =>
+            {
+                self.leaving = Some(Leaving::Update(release));
+            }
             Some(UpdateAction::Download(release)) => {
                 self.start_update_download(release, ui.ctx());
             }
@@ -5060,10 +5135,7 @@ impl FmxApp {
                 self.settings.skipped_version = Some(version);
                 self.update = UpdateState::Idle;
             }
-            Some(UpdateAction::Restart) => match update::relaunch() {
-                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.update = UpdateState::Failed(e.to_string()),
-            },
+            Some(UpdateAction::Restart) => self.leaving = Some(Leaving::Restart),
             None => {}
         }
     }
@@ -7607,6 +7679,27 @@ impl eframe::App for FmxApp {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
 
+    /// Everything that has to go on while the window is minimized or covered:
+    /// eframe calls only this then, and otherwise before each [`Self::ui`].
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let requests: Vec<instance::Request> = self
+            .requests
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for request in requests {
+            self.handle_request(ctx, request);
+        }
+        if exec::take_minimize_request() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        self.queue
+            .pump(self.settings.parallel_jobs, &self.toolbox, &self.notifier);
+        self.check_after_done(ctx);
+        self.poll_update(ctx);
+        self.catch_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(debug_assertions)]
@@ -7624,25 +7717,10 @@ impl eframe::App for FmxApp {
             }
             None => {}
         }
-        let requests: Vec<instance::Request> = self
-            .requests
-            .as_ref()
-            .map(|rx| rx.try_iter().collect())
-            .unwrap_or_default();
-        for request in requests {
-            self.handle_request(&ctx, request);
-        }
         if self.welcome_step.is_none() {
             self.handle_input(&ctx);
         }
-        if exec::take_minimize_request() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
         self.sync_window_theme(&ctx);
-        self.queue
-            .pump(self.settings.parallel_jobs, &self.toolbox, &self.notifier);
-        self.check_after_done(&ctx);
-        self.poll_update(&ctx);
         self.poll_link(&ctx);
         self.take_picked_files(&ctx);
         self.check_files(&ctx);
@@ -7779,6 +7857,8 @@ impl eframe::App for FmxApp {
         self.welcome_window(&ctx);
         self.preset_window(&ctx);
         self.image_preset_window(&ctx);
+        self.shutdown_window(&ctx);
+        self.leaving_window(&ctx);
         if let Some(result) = self
             .shortcut_result
             .as_ref()
@@ -7857,6 +7937,74 @@ mod tests {
                 single_instance: false,
             },
         )
+    }
+
+    /// A picture to convert, queued and started, and where it will be saved.
+    fn start_a_job(app: &mut FmxApp, dir: &Path) -> PathBuf {
+        let input = dir.join("photo.png");
+        image::RgbImage::new(8, 8).save(&input).unwrap();
+        let output = dir.join("photo.bmp");
+        app.queue.push(JobSpec {
+            tool: Tool::ToImage(ImageFormat::Bmp),
+            inputs: vec![input],
+            url: None,
+            output: output.clone(),
+            options: Options::default(),
+        });
+        app.queue.is_running = true;
+        output
+    }
+
+    /// eframe draws nothing while the window is minimized or covered.
+    #[test]
+    fn jobs_go_on_while_the_window_is_hidden() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let output = start_a_job(&mut app, dir.path());
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..200 {
+            eframe::App::logic(&mut app, &ctx, &mut frame);
+            if app.queue.is_idle() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.queue.is_idle(), "the job never started");
+        assert!(output.is_file());
+    }
+
+    /// What FMX answers when the person closes the window.
+    fn close_window(ctx: &egui::Context, app: &mut FmxApp) -> Vec<egui::ViewportCommand> {
+        let mut input = egui::RawInput::default();
+        let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.events.push(egui::ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, ui.ctx(), &mut frame);
+            eframe::App::ui(app, ui, &mut frame);
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    }
+
+    #[test]
+    fn closing_asks_first_while_jobs_are_unfinished() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.self_test_frames = None;
+        let cancel = egui::ViewportCommand::CancelClose;
+        assert!(
+            !close_window(&ctx, &mut app).contains(&cancel),
+            "nothing to lose"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        start_a_job(&mut app, dir.path());
+        app.queue.is_running = false;
+        assert!(close_window(&ctx, &mut app).contains(&cancel));
+        assert_eq!(app.queue.counts().queued, 1, "nothing was stopped yet");
     }
 
     #[test]

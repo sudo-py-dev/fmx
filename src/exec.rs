@@ -956,7 +956,7 @@ mod early_end_tests {
     }
 
     /// The last argument is the file to write.
-    const WRITE: &str = "for out; do :; done; out=${out#file:}; head -c 9000 /dev/zero > \"$out\"";
+    const WRITE: &str = "for out; do :; done; [[ $out == - ]] && exit; out=${out#file:}; head -c 9000 /dev/zero > \"$out\"";
 
     #[test]
     fn a_recording_that_breaks_off_is_kept() {
