@@ -1471,10 +1471,9 @@ impl FmxApp {
 
     /// The ⋮ button with Save list (when there is one) and Load list.
     fn more_menu(&mut self, ui: &mut egui::Ui, can_save: bool) {
-        let more = widgets::button_tinted(
+        let more = widgets::button(
             ui,
             Some(icons::DOTS_THREE_VERTICAL),
-            Some(art::hue::SLATE),
             tr("action.more"),
             Kind::Ghost,
             Size::Regular,
@@ -1831,12 +1830,11 @@ impl FmxApp {
     /// Saved presets as cards: a click runs one on the files already added, or
     /// opens its tool with its settings.
     fn preset_cards(&mut self, ui: &mut egui::Ui) {
-        let gap = 12.0;
-        let card_width = card_width(ui, gap);
+        let card_width = widgets::card_width(ui);
         let mut picked = None;
         let presets = self.settings.presets.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            ui.spacing_mut().item_spacing = widgets::CARD_GAP;
             for preset in &presets {
                 widgets::tool_card_cell(ui, card_width, |ui| {
                     ui.push_id(("preset", preset.id), |ui| {
@@ -2009,7 +2007,7 @@ impl FmxApp {
         };
         let width = (ctx.content_rect().width() - 64.0).clamp(1.0, 400.0);
         let mut save = false;
-        let modal = egui::Modal::new(Id::unique("preset_dialog")).show(ctx, |ui| {
+        let modal = dialog_box(ctx, "preset_dialog").show(ctx, |ui| {
             ui.set_width(width);
             dir::vertical(ui, |ui| {
                 ui.heading(tr(if dialog.id.is_some() {
@@ -2095,11 +2093,10 @@ impl FmxApp {
     }
 
     fn tool_cards(&mut self, ui: &mut egui::Ui, tools: &[Tool], show_category: bool) {
-        let gap = 12.0;
-        let card_width = card_width(ui, gap);
+        let card_width = widgets::card_width(ui);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            ui.spacing_mut().item_spacing = widgets::CARD_GAP;
             for &tool in tools {
                 widgets::tool_card_cell(ui, card_width, |ui| {
                     ui.push_id(tool, |ui| {
@@ -2803,7 +2800,7 @@ impl FmxApp {
                         0.0
                     };
                     ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - picker).max(80.0));
+                        ui.set_max_width((ui.available_width() - picker).max(60.0));
                         ui.add(Label::new(RichText::new(&text).color(text_color)).truncate())
                             .on_hover_text(&text);
                     });
@@ -2866,7 +2863,7 @@ impl FmxApp {
                     TextEdit::singleline(&mut self.url)
                         .hint_text("https://…")
                         .font(egui::FontId::proportional(16.0))
-                        .margin(Margin::symmetric(10, 8))
+                        .margin(Margin::symmetric(10, 6))
                         .desired_width(f32::INFINITY),
                 );
                 if invalid_url {
@@ -3899,7 +3896,7 @@ impl FmxApp {
         let format = dialog.format;
         let adjustable = quality_applies(format, self.toolbox.get(External::Ffmpeg).is_some());
         let mut outcome = None;
-        let modal = egui::Modal::new(Id::unique("image_preset_dialog")).show(ctx, |ui| {
+        let modal = dialog_box(ctx, "image_preset_dialog").show(ctx, |ui| {
             ui.set_width(width);
             dir::vertical(ui, |ui| {
                 ui.heading(trf("image_preset.title", &[("format", &format.label())]));
@@ -4142,6 +4139,9 @@ impl FmxApp {
         let p = theme::palette(ui);
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            // As high as its tallest button from the start, so the title and
+            // everything after it share one center line.
+            ui.set_row_height(theme::BUTTON_HEIGHT);
             ui.label(RichText::new(tr("queue.title")).strong().size(16.0));
             let total = self.queue.jobs().len();
             let width = widgets::button_width(
@@ -5286,138 +5286,140 @@ fn welcome_dialog(
     let screen = ctx.content_rect();
     let focus_id = Id::unique("welcome_focus");
     let focus_next = ctx.data(|data| data.get_temp::<usize>(focus_id)) != Some(step);
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(20));
-    let modal = egui::Modal::new(Id::unique("welcome_guide"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width((screen.width() - 64.0).clamp(1.0, 480.0));
-            let p = theme::palette(ui);
-            let mut action = WelcomeAction::None;
-            dir::vertical(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr("welcome.title")).strong());
-                    let width = widgets::button_width(ui, None, tr("welcome.skip"), Size::Regular);
-                    dir::at_end(ui, width, |ui| {
-                        if widgets::button(ui, None, tr("welcome.skip"), Kind::Ghost, Size::Regular)
-                            .clicked()
-                        {
-                            action = WelcomeAction::Finish;
-                        }
-                    });
+    let modal = dialog_box(ctx, "welcome_guide").show(ctx, |ui| {
+        ui.set_width((screen.width() - 64.0).clamp(1.0, 480.0));
+        let p = theme::palette(ui);
+        let mut action = WelcomeAction::None;
+        dir::vertical(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr("welcome.title")).strong());
+                let width = widgets::button_width(ui, None, tr("welcome.skip"), Size::Regular);
+                dir::at_end(ui, width, |ui| {
+                    if widgets::button(ui, None, tr("welcome.skip"), Kind::Ghost, Size::Regular)
+                        .clicked()
+                    {
+                        action = WelcomeAction::Finish;
+                    }
                 });
-                ui.add_space(12.0);
-                let body_height = (screen.height() - 260.0).clamp(60.0, 270.0);
-                ScrollArea::vertical()
-                    .id_salt(("welcome_body", step))
-                    .min_scrolled_height(body_height)
-                    .max_height(body_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_space(8.0);
-                        ui.vertical_centered(|ui| {
-                            // Symbolic artwork is supplementary; the heading names the task.
-                            ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
-                            ui.add_space(12.0);
-                            ui.add(
-                                Label::new(RichText::new(tr(pages[step].0)).size(24.0).strong())
-                                    .wrap(),
-                            );
-                        });
-                        ui.add_space(16.0);
-                        for paragraph in tr(pages[step].1).split("\n\n") {
-                            ui.add(Label::new(paragraph).wrap());
-                            ui.add_space(8.0);
-                        }
-                        if step == pages.len() - 1 {
-                            ui.add_space(4.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(tr("welcome.reassurance"))
-                                        .small()
-                                        .color(p.text_weak),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
-                ui.add_space(12.0);
-                // Outside the scrolling text, so the choice is always in view.
-                if step == pages.len() - 1
-                    && let Some(on) = shell_offer
-                {
-                    line_rows(ui, |ui| {
-                        widgets::pref_row(
-                            ui,
-                            tr("settings.shell_label"),
-                            tr("settings.shell_short"),
-                            |ui| {
-                                widgets::switch(ui, on).on_hover_text(tr("settings.shell_hint"));
-                            },
+            });
+            ui.add_space(12.0);
+            let body_height = (screen.height() - 260.0).clamp(60.0, 270.0);
+            ScrollArea::vertical()
+                .id_salt(("welcome_body", step))
+                .min_scrolled_height(body_height)
+                .max_height(body_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        // Symbolic artwork is supplementary; the heading names the task.
+                        ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
+                        ui.add_space(12.0);
+                        ui.add(
+                            Label::new(RichText::new(tr(pages[step].0)).size(24.0).strong()).wrap(),
                         );
                     });
-                    ui.add_space(12.0);
-                }
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(trf(
-                            "welcome.progress",
-                            &[("step", &(step + 1).to_string())],
-                        ))
-                        .color(p.text_weak),
+                    ui.add_space(16.0);
+                    for paragraph in tr(pages[step].1).split("\n\n") {
+                        ui.add(Label::new(paragraph).wrap());
+                        ui.add_space(8.0);
+                    }
+                    if step == pages.len() - 1 {
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(tr("welcome.reassurance"))
+                                    .small()
+                                    .color(p.text_weak),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            ui.add_space(12.0);
+            // Outside the scrolling text, so the choice is always in view.
+            if step == pages.len() - 1
+                && let Some(on) = shell_offer
+            {
+                line_rows(ui, |ui| {
+                    widgets::pref_row(
+                        ui,
+                        tr("settings.shell_label"),
+                        tr("settings.shell_short"),
+                        |ui| {
+                            widgets::switch(ui, on).on_hover_text(tr("settings.shell_hint"));
+                        },
                     );
                 });
                 ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    if step > 0 {
-                        let arrow = if dir::is_rtl() {
-                            icons::ARROW_RIGHT
-                        } else {
-                            icons::ARROW_LEFT
-                        };
-                        if widgets::button(
-                            ui,
-                            Some(arrow),
-                            tr("welcome.back"),
-                            Kind::Secondary,
-                            Size::Regular,
-                        )
-                        .clicked()
-                        {
-                            action = WelcomeAction::Back;
-                        }
-                    }
-                    let label = if step == pages.len() - 1 {
-                        "welcome.finish"
+            }
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(trf(
+                        "welcome.progress",
+                        &[("step", &(step + 1).to_string())],
+                    ))
+                    .color(p.text_weak),
+                );
+            });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if step > 0 {
+                    let arrow = if dir::is_rtl() {
+                        icons::ARROW_RIGHT
                     } else {
-                        "welcome.next"
+                        icons::ARROW_LEFT
                     };
-                    let width = widgets::button_width(ui, None, tr(label), Size::Regular);
-                    dir::at_end(ui, width, |ui| {
-                        let response =
-                            widgets::button(ui, None, tr(label), Kind::Primary, Size::Regular);
-                        if focus_next {
-                            response.request_focus();
-                        }
-                        if response.clicked() {
-                            action = if step == pages.len() - 1 {
-                                WelcomeAction::Finish
-                            } else {
-                                WelcomeAction::Next
-                            };
-                        }
-                    });
+                    if widgets::button(
+                        ui,
+                        Some(arrow),
+                        tr("welcome.back"),
+                        Kind::Secondary,
+                        Size::Regular,
+                    )
+                    .clicked()
+                    {
+                        action = WelcomeAction::Back;
+                    }
+                }
+                let label = if step == pages.len() - 1 {
+                    "welcome.finish"
+                } else {
+                    "welcome.next"
+                };
+                let width = widgets::button_width(ui, None, tr(label), Size::Regular);
+                dir::at_end(ui, width, |ui| {
+                    let response =
+                        widgets::button(ui, None, tr(label), Kind::Primary, Size::Regular);
+                    if focus_next {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        action = if step == pages.len() - 1 {
+                            WelcomeAction::Finish
+                        } else {
+                            WelcomeAction::Next
+                        };
+                    }
                 });
             });
-            action
         });
+        action
+    });
     ctx.data_mut(|data| data.insert_temp(focus_id, step));
     modal
+}
+
+/// A small dialog over the dimmed window; all have the same space inside.
+fn dialog_box(ctx: &egui::Context, id: &str) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(20));
+    egui::Modal::new(Id::unique(id)).frame(frame)
 }
 
 fn media_info_dialog(ctx: &egui::Context, dialog: &MediaInfoDialog) -> egui::ModalResponse<()> {
     let screen = ctx.content_rect();
     let width = (screen.width() - 64.0).clamp(1.0, 520.0);
-    egui::Modal::new(Id::unique("media_info_dialog")).show(ctx, |ui| {
+    dialog_box(ctx, "media_info_dialog").show(ctx, |ui| {
         ui.set_width(width);
         dir::vertical(ui, |ui| {
             ui.heading(tr("action.media_info"));
@@ -6257,17 +6259,6 @@ fn first_sentence(text: &str) -> &str {
         Some(end) if end < text.len() => text[..end].trim_end(),
         _ => text,
     }
-}
-
-/// The width of each card in a grid filling the row, `gap` apart.
-fn card_width(ui: &egui::Ui, gap: f32) -> f32 {
-    let available = ui.available_width();
-    let columns = ((available + gap) / (widgets::CARD_SIZE.x + gap))
-        .floor()
-        .max(1.0);
-    ((available - gap * (columns - 1.0)) / columns)
-        .min(widgets::CARD_MAX_WIDTH)
-        .floor()
 }
 
 /// What a preset does, for its card: the tool, and the size limit for images.
