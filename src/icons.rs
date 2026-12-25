@@ -13,9 +13,9 @@ const FONT: &[u8] = include_bytes!("../assets/fonts/Phosphor.ttf");
 const FILL_NAME: &str = "phosphor-fill";
 const FILL_FONT: &[u8] = include_bytes!("../assets/fonts/Phosphor-Fill.ttf");
 const HEBREW_NAME: &str = "noto-sans-hebrew";
-const HEBREW_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansHebrew-Regular.ttf");
+pub const HEBREW_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansHebrew-Regular.ttf");
 const ARABIC_NAME: &str = "noto-sans-arabic";
-const ARABIC_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+pub const ARABIC_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
 
 /// The filled icon weight, used for colorful tiles.
 pub fn fill(size: f32) -> egui::FontId {

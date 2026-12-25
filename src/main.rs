@@ -29,6 +29,8 @@ mod net;
 mod office;
 mod options;
 mod pdfgen;
+mod pdftext;
+mod pdfwrite;
 mod picker;
 mod plan;
 mod preview;

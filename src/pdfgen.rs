@@ -1,21 +1,14 @@
 //! Native document rendering to PDF: a small layout engine (wrapped text,
-//! headings, lists, tables, page breaks) and a PDF writer that embeds a
-//! Unicode TrueType font, so text is searchable and copyable.
+//! headings, lists, tables, page breaks). [`crate::pdfwrite`] writes the file.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write;
 use std::path::Path;
 
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
+use crate::pdftext::{Fonts, Line, direction, line_text, runs_width};
+use crate::pdfwrite::{Glyphs, write_pdf};
 
-/// The embedded font: Ubuntu Light, which egui already ships (Ubuntu Font Licence).
-const FONT: &[u8] = epaint_default_fonts::UBUNTU_LIGHT;
-const FONT_NAME: &str = "Ubuntu-Light";
-
-const PAGE_W: f32 = 595.0;
-const PAGE_H: f32 = 842.0;
+pub const PAGE_W: f32 = 595.0;
+pub const PAGE_H: f32 = 842.0;
 const MARGIN: f32 = 56.0;
 const BODY_SIZE: f32 = 10.5;
 const TABLE_SIZE: f32 = 9.0;
@@ -99,44 +92,6 @@ impl From<std::io::Error> for PdfError {
     }
 }
 
-struct Font<'a> {
-    face: ttf_parser::Face<'a>,
-    units: f32,
-}
-
-impl<'a> Font<'a> {
-    fn load(data: &'a [u8]) -> Result<Self, PdfError> {
-        let face = ttf_parser::Face::parse(data, 0).map_err(|_| PdfError::Font)?;
-        let units = f32::from(face.units_per_em());
-        Ok(Self { face, units })
-    }
-
-    /// Glyph id for a character, falling back to `?` when the font lacks it.
-    fn glyph(&self, c: char) -> u16 {
-        self.face
-            .glyph_index(c)
-            .or_else(|| self.face.glyph_index('?'))
-            .map_or(0, |g| g.0)
-    }
-
-    /// Advance width in 1/1000 em.
-    fn advance(&self, gid: u16) -> f32 {
-        let adv = self
-            .face
-            .glyph_hor_advance(ttf_parser::GlyphId(gid))
-            .unwrap_or(0);
-        f32::from(adv) * 1000.0 / self.units
-    }
-
-    fn width(&self, text: &str, size: f32) -> f32 {
-        text.chars()
-            .map(|c| self.advance(self.glyph(c)))
-            .sum::<f32>()
-            * size
-            / 1000.0
-    }
-}
-
 /// A word (or forced break) ready for line breaking.
 #[derive(Clone, Debug)]
 enum Token {
@@ -146,6 +101,15 @@ enum Token {
         italic: bool,
     },
     Break,
+}
+
+impl Token {
+    fn text(&self) -> &str {
+        match self {
+            Self::Word { text, .. } => text,
+            Self::Break => "",
+        }
+    }
 }
 
 fn tokenize(spans: &[Span]) -> Vec<Token> {
@@ -168,10 +132,8 @@ fn tokenize(spans: &[Span]) -> Vec<Token> {
     tokens
 }
 
-type Line = Vec<(String, bool, bool)>;
-
 /// Greedy line breaking; words longer than a line are split by characters.
-fn wrap(font: &Font<'_>, tokens: &[Token], size: f32, max_width: f32) -> Vec<Line> {
+fn wrap(font: &Fonts, tokens: &[Token], size: f32, max_width: f32) -> Vec<Line> {
     let space = font.width(" ", size);
     let mut lines: Vec<Line> = vec![Vec::new()];
     let mut used = 0.0f32;
@@ -205,7 +167,7 @@ fn wrap(font: &Font<'_>, tokens: &[Token], size: f32, max_width: f32) -> Vec<Lin
         let mut start = 0;
         let mut acc = 0.0;
         for (idx, c) in text.char_indices() {
-            let advance = font.advance(font.glyph(c)) * size / 1000.0;
+            let advance = font.char_width(c, size);
             if acc + advance > max_width && idx > start {
                 lines
                     .last_mut()
@@ -232,25 +194,47 @@ fn wrap(font: &Font<'_>, tokens: &[Token], size: f32, max_width: f32) -> Vec<Lin
     lines
 }
 
+/// Whether a document, paragraph or table runs from right to left.
+fn runs_rtl<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
+    texts.into_iter().find_map(direction)
+}
+
+/// The direction of the whole document, for text that does not say its own.
+fn document_rtl(blocks: &[Block]) -> bool {
+    blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Heading(_, text) => direction(text),
+            Block::Paragraph(spans) | Block::ListItem(spans) => {
+                runs_rtl(spans.iter().map(|s| s.text.as_str()))
+            }
+            Block::Table(rows) => runs_rtl(rows.iter().flatten().map(String::as_str)),
+            Block::PageBreak => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Builds page content streams and records which glyphs were used.
 struct Layout<'f> {
-    font: &'f Font<'f>,
+    font: &'f Fonts,
     pages: Vec<String>,
     page: String,
     completed_bytes: usize,
     y: f32,
-    used: BTreeMap<u16, char>,
+    glyphs: Glyphs,
+    rtl: bool,
 }
 
 impl<'f> Layout<'f> {
-    fn new(font: &'f Font<'f>) -> Self {
+    fn new(font: &'f Fonts, rtl: bool) -> Self {
         Self {
             font,
             pages: Vec::new(),
             page: String::new(),
             completed_bytes: 0,
             y: PAGE_H - MARGIN,
-            used: BTreeMap::new(),
+            glyphs: Glyphs::new(font),
+            rtl,
         }
     }
 
@@ -270,28 +254,29 @@ impl<'f> Layout<'f> {
         }
     }
 
-    fn hex(&mut self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len() * 4);
-        for c in text.chars() {
-            let gid = self.font.glyph(c);
-            self.used.entry(gid).or_insert(c);
-            let _ = write!(out, "{gid:04X}");
+    /// Writes a line that starts at `edge`: its right end when `rtl`, else its left.
+    fn line(&mut self, edge: f32, y: f32, size: f32, line: &Line, rtl: bool) {
+        let text = line_text(line);
+        let runs = self.font.place(line, rtl);
+        let mut x = edge;
+        if rtl {
+            x -= runs_width(&runs, size);
         }
-        out
-    }
-
-    fn text(&mut self, x: f32, y: f32, size: f32, text: &str, bold: bool, italic: bool) {
-        let hex = self.hex(text);
-        let skew = if italic { ITALIC_SKEW } else { 0.0 };
-        let (mode, stroke) = if bold {
-            (2, size * BOLD_STROKE)
-        } else {
-            (0, 0.0)
-        };
-        let _ = writeln!(
-            self.page,
-            "BT /F1 {size:.2} Tf {mode} Tr {stroke:.3} w 1 0 {skew:.2} 1 {x:.2} {y:.2} Tm <{hex}> Tj ET"
-        );
+        for run in &runs {
+            let skew = if run.italic { ITALIC_SKEW } else { 0.0 };
+            let (mode, stroke) = if run.bold {
+                (2, size * BOLD_STROKE)
+            } else {
+                (0, 0.0)
+            };
+            let shown = self.glyphs.show(self.font, run, &text, size);
+            let _ = writeln!(
+                self.page,
+                "BT /F{} {size:.2} Tf {mode} Tr {stroke:.3} w 1 0 {skew:.2} 1 {x:.2} {y:.2} Tm {shown} ET",
+                run.face + 1
+            );
+            x += runs_width(std::slice::from_ref(run), size);
+        }
     }
 
     fn line_height(size: f32) -> f32 {
@@ -299,30 +284,38 @@ impl<'f> Layout<'f> {
     }
 
     fn paragraph(&mut self, spans: &[Span], size: f32, indent: f32, bullet: bool) {
-        let width = Self::content_width() - indent;
-        let lines = wrap(self.font, &tokenize(spans), size, width);
+        let mut rtl = runs_rtl(spans.iter().map(|s| s.text.as_str())).unwrap_or(self.rtl);
+        let tokens = tokenize(spans);
+        for (n, part) in tokens.split(|t| matches!(t, Token::Break)).enumerate() {
+            // Each line of a poem or an address runs its own way.
+            rtl = runs_rtl(part.iter().map(Token::text)).unwrap_or(rtl);
+            self.part(part, size, indent, bullet && n == 0, rtl);
+        }
+        self.y -= PARA_GAP;
+    }
+
+    /// Lines without a forced break between them.
+    fn part(&mut self, tokens: &[Token], size: f32, indent: f32, bullet: bool, rtl: bool) {
+        let lines = wrap(self.font, tokens, size, Self::content_width() - indent);
         let lh = Self::line_height(size);
-        let space = self.font.width(" ", size);
+        // The distance from the side where the text begins.
+        let from_start = |distance: f32| {
+            if rtl {
+                PAGE_W - MARGIN - distance
+            } else {
+                MARGIN + distance
+            }
+        };
         for (i, line) in lines.iter().enumerate() {
             self.ensure(lh);
             self.y -= lh;
             if bullet && i == 0 {
-                self.text(
-                    MARGIN + indent - LIST_INDENT * 0.7,
-                    self.y,
-                    size,
-                    "•",
-                    false,
-                    false,
-                );
+                let dot = vec![("•".to_owned(), false, false)];
+                let edge = from_start(indent - LIST_INDENT * 0.7);
+                self.line(edge, self.y, size, &dot, rtl);
             }
-            let mut x = MARGIN + indent;
-            for (word, bold, italic) in line {
-                self.text(x, self.y, size, word, *bold, *italic);
-                x += self.font.width(word, size) + space;
-            }
+            self.line(from_start(indent), self.y, size, line, rtl);
         }
-        self.y -= PARA_GAP;
     }
 
     fn heading(&mut self, level: u8, text: &str) {
@@ -347,13 +340,9 @@ impl<'f> Layout<'f> {
         );
     }
 
-    fn table(&mut self, rows: &[Vec<String>]) -> Result<(), PdfError> {
-        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if cols == 0 {
-            return Ok(());
-        }
+    /// Shares the page width by each column's longest text, with a floor.
+    fn column_widths(&self, rows: &[Vec<String>], cols: usize) -> Vec<f32> {
         let total = Self::content_width();
-        // Share the width by each column's longest text, with a floor.
         let longest: Vec<f32> = (0..cols)
             .map(|c| {
                 rows.iter()
@@ -371,134 +360,104 @@ impl<'f> Layout<'f> {
             .collect();
         let scale = total / widths.iter().sum::<f32>();
         widths.iter_mut().for_each(|w| *w *= scale);
+        widths
+    }
 
+    fn table(&mut self, rows: &[Vec<String>]) -> Result<(), PdfError> {
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if cols == 0 {
+            return Ok(());
+        }
+        let rtl = runs_rtl(rows.iter().flatten().map(String::as_str)).unwrap_or(self.rtl);
+        let widths = self.column_widths(rows, cols);
         let lh = Self::line_height(TABLE_SIZE);
         let max_lines = ((PAGE_H - 2.0 * MARGIN - 2.0 * CELL_PAD) / lh)
             .floor()
             .max(1.0) as usize;
         for row in rows {
-            let cells: Vec<Vec<Line>> = (0..cols)
+            let cells: Vec<(Vec<Line>, bool)> = (0..cols)
                 .map(|c| {
                     let text = row.get(c).map_or("", String::as_str);
-                    let mut lines = wrap(
-                        self.font,
-                        &tokenize(&[Span::plain(text)]),
-                        TABLE_SIZE,
-                        widths[c] - 2.0 * CELL_PAD,
-                    );
-                    lines.truncate(max_lines);
-                    lines
+                    let tokens = tokenize(&[Span::plain(text)]);
+                    let width = widths[c] - 2.0 * CELL_PAD;
+                    let lines = wrap(self.font, &tokens, TABLE_SIZE, width);
+                    (lines, direction(text).unwrap_or(rtl))
                 })
                 .collect();
-            let height =
-                cells.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32 * lh + 2.0 * CELL_PAD;
-            self.ensure(height);
-            let top = self.y;
-            let mut x = MARGIN;
-            for (c, lines) in cells.iter().enumerate() {
-                let _ = writeln!(
-                    self.page,
-                    "0.6 G 0.5 w {x:.2} {:.2} {:.2} {height:.2} re S",
-                    top - height,
-                    widths[c]
-                );
-                let mut y = top - CELL_PAD;
-                for line in lines {
-                    y -= lh;
-                    let text = line
-                        .iter()
-                        .map(|(w, _, _)| w.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    self.text(x + CELL_PAD, y + lh * 0.25, TABLE_SIZE, &text, false, false);
+            let tallest = cells.iter().map(|(lines, _)| lines.len()).max();
+            // A row taller than a page goes on in the next one.
+            for from in (0..tallest.unwrap_or(1).max(1)).step_by(max_lines) {
+                self.row_part(&cells, &widths, from, max_lines, rtl);
+                // Completed page streams must not accumulate without a bound.
+                if self.completed_bytes.saturating_add(self.page.len()) > MAX_TABLE_BUFFER_BYTES {
+                    return Err(table_limit_error());
                 }
-                x += widths[c];
             }
-            // A row has bounded columns and lines. Check after each row so
-            // completed page streams cannot accumulate without a bound.
-            if self.completed_bytes.saturating_add(self.page.len()) > MAX_TABLE_BUFFER_BYTES {
-                return Err(table_limit_error());
-            }
-            self.y = top - height;
         }
         self.y -= PARA_GAP * 2.0;
         Ok(())
     }
 
-    fn finish(mut self) -> (Vec<String>, BTreeMap<u16, char>) {
+    /// Draws up to `max_lines` lines of a table row, beginning at line `from`.
+    fn row_part(
+        &mut self,
+        cells: &[(Vec<Line>, bool)],
+        widths: &[f32],
+        from: usize,
+        max_lines: usize,
+        rtl: bool,
+    ) {
+        let lh = Self::line_height(TABLE_SIZE);
+        let parts: Vec<&[Line]> = cells
+            .iter()
+            .map(|(lines, _)| &lines[from.min(lines.len())..(from + max_lines).min(lines.len())])
+            .collect();
+        let tallest = parts.iter().map(|p| p.len()).max().unwrap_or(1).max(1);
+        let height = tallest as f32 * lh + 2.0 * CELL_PAD;
+        self.ensure(height);
+        let top = self.y;
+        let mut used = 0.0;
+        for (c, lines) in parts.iter().enumerate() {
+            let width = widths[c];
+            let x = if rtl {
+                PAGE_W - MARGIN - used - width
+            } else {
+                MARGIN + used
+            };
+            let _ = writeln!(
+                self.page,
+                "0.6 G 0.5 w {x:.2} {:.2} {width:.2} {height:.2} re S",
+                top - height
+            );
+            let cell_rtl = cells[c].1;
+            let edge = if cell_rtl {
+                x + width - CELL_PAD
+            } else {
+                x + CELL_PAD
+            };
+            let mut y = top - CELL_PAD;
+            for line in *lines {
+                y -= lh;
+                self.line(edge, y + lh * 0.25, TABLE_SIZE, line, cell_rtl);
+            }
+            used += width;
+        }
+        self.y = top - height;
+    }
+
+    fn finish(mut self) -> (Vec<String>, Glyphs) {
         if !self.page.is_empty() || self.pages.is_empty() {
             self.pages.push(std::mem::take(&mut self.page));
         }
-        (self.pages, self.used)
+        (self.pages, self.glyphs)
     }
-}
-
-fn zlib(data: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-    enc.write_all(data)?;
-    enc.finish()
-}
-
-/// Counts bytes so xref offsets are exact.
-struct Out<W: Write> {
-    inner: W,
-    pos: usize,
-    offsets: Vec<usize>,
-}
-
-impl<W: Write> Out<W> {
-    fn raw(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.inner.write_all(bytes)?;
-        self.pos += bytes.len();
-        Ok(())
-    }
-
-    /// Writes object `n` (1-based, in order).
-    fn object(&mut self, body: &str) -> std::io::Result<()> {
-        self.offsets.push(self.pos);
-        let n = self.offsets.len();
-        self.raw(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes())
-    }
-
-    fn stream(&mut self, dict: &str, data: &[u8]) -> std::io::Result<()> {
-        self.offsets.push(self.pos);
-        let n = self.offsets.len();
-        self.raw(format!("{n} 0 obj\n<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes())?;
-        self.raw(data)?;
-        self.raw(b"\nendstream\nendobj\n")
-    }
-}
-
-fn to_unicode_cmap(used: &BTreeMap<u16, char>) -> String {
-    let mut cmap = String::from(
-        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
-         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-         /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
-         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
-    );
-    let entries: Vec<_> = used.iter().collect();
-    for chunk in entries.chunks(100) {
-        let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
-        for (gid, c) in chunk {
-            let mut utf16 = [0u16; 2];
-            let units: String = c
-                .encode_utf16(&mut utf16)
-                .iter()
-                .map(|u| format!("{u:04X}"))
-                .collect();
-            let _ = writeln!(cmap, "<{gid:04X}> <{units}>");
-        }
-        cmap.push_str("endbfchar\n");
-    }
-    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-    cmap
 }
 
 /// Lays out `blocks` on A4 pages and writes the PDF to `output` atomically.
 pub fn render(blocks: &[Block], output: &Path) -> Result<(), PdfError> {
     check_tables(blocks)?;
-    let font = Font::load(FONT)?;
-    let mut layout = Layout::new(&font);
+    let font = Fonts::load()?;
+    let mut layout = Layout::new(&font, document_rtl(blocks));
     for block in blocks {
         match block {
             Block::Heading(level, text) => layout.heading(*level, text),
@@ -508,91 +467,8 @@ pub fn render(blocks: &[Block], output: &Path) -> Result<(), PdfError> {
             Block::PageBreak => layout.new_page(),
         }
     }
-    let (pages, used) = layout.finish();
-
-    let dir = output.parent().unwrap_or(Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    {
-        let mut out = Out {
-            inner: std::io::BufWriter::new(tmp.as_file_mut()),
-            pos: 0,
-            offsets: Vec::new(),
-        };
-        out.raw(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")?;
-        // Fixed objects: 1 catalog, 2 page tree, 3 Type0 font, 4 CID font,
-        // 5 descriptor, 6 font file, 7 ToUnicode; then a page and its content per page.
-        let first_page = 8;
-        let kids: Vec<String> = (0..pages.len())
-            .map(|i| format!("{} 0 R", first_page + 2 * i))
-            .collect();
-        out.object("<< /Type /Catalog /Pages 2 0 R >>")?;
-        out.object(&format!(
-            "<< /Type /Pages /Kids [{}] /Count {} >>",
-            kids.join(" "),
-            pages.len()
-        ))?;
-        out.object(&format!(
-            "<< /Type /Font /Subtype /Type0 /BaseFont /{FONT_NAME} /Encoding /Identity-H \
-             /DescendantFonts [4 0 R] /ToUnicode 7 0 R >>"
-        ))?;
-        let widths: String = used
-            .keys()
-            .map(|g| format!("{g} [{:.0}]", font.advance(*g)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        out.object(&format!(
-            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{FONT_NAME} \
-             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
-             /FontDescriptor 5 0 R /DW 500 /W [{widths}] /CIDToGIDMap /Identity >>"
-        ))?;
-        let s = 1000.0 / font.units;
-        let bbox = font.face.global_bounding_box();
-        out.object(&format!(
-            "<< /Type /FontDescriptor /FontName /{FONT_NAME} /Flags 32 \
-             /FontBBox [{:.0} {:.0} {:.0} {:.0}] /ItalicAngle 0 /Ascent {:.0} /Descent {:.0} \
-             /CapHeight {:.0} /StemV 80 /FontFile2 6 0 R >>",
-            f32::from(bbox.x_min) * s,
-            f32::from(bbox.y_min) * s,
-            f32::from(bbox.x_max) * s,
-            f32::from(bbox.y_max) * s,
-            f32::from(font.face.ascender()) * s,
-            f32::from(font.face.descender()) * s,
-            f32::from(font.face.capital_height().unwrap_or(700)) * s,
-        ))?;
-        out.stream(
-            &format!("/Filter /FlateDecode /Length1 {}", FONT.len()),
-            &zlib(FONT)?,
-        )?;
-        out.stream(
-            "/Filter /FlateDecode",
-            &zlib(to_unicode_cmap(&used).as_bytes())?,
-        )?;
-        for (i, content) in pages.iter().enumerate() {
-            let content_obj = first_page + 2 * i + 1;
-            out.object(&format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W} {PAGE_H}] \
-                 /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>"
-            ))?;
-            out.stream(
-                "/Filter /FlateDecode",
-                &zlib(format!("0 g 0 G\n{content}").as_bytes())?,
-            )?;
-        }
-        let xref_at = out.pos;
-        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", out.offsets.len() + 1);
-        for offset in &out.offsets {
-            let _ = writeln!(xref, "{offset:010} 00000 n ");
-        }
-        let _ = write!(
-            xref,
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
-            out.offsets.len() + 1
-        );
-        out.raw(xref.as_bytes())?;
-        out.inner.flush()?;
-    }
-    tmp.persist(output).map_err(|e| PdfError::Io(e.error))?;
-    Ok(())
+    let (pages, glyphs) = layout.finish();
+    write_pdf(&font, &pages, &glyphs, output)
 }
 
 #[cfg(test)]
@@ -654,8 +530,8 @@ mod tests {
 
     #[test]
     fn table_buffer_limit_counts_completed_pages() {
-        let font = Font::load(FONT).unwrap();
-        let mut layout = Layout::new(&font);
+        let font = Fonts::load().unwrap();
+        let mut layout = Layout::new(&font, false);
         layout.page = " ".repeat(MAX_TABLE_BUFFER_BYTES);
         layout.new_page();
         assert!(layout.table(&[vec!["cell".into()]]).is_err());
@@ -663,8 +539,8 @@ mod tests {
 
     #[test]
     fn small_ragged_table_preserves_rectangular_borders() {
-        let font = Font::load(FONT).unwrap();
-        let mut layout = Layout::new(&font);
+        let font = Fonts::load().unwrap();
+        let mut layout = Layout::new(&font, false);
         layout
             .table(&[vec!["a".into(), "b".into()], vec!["c".into()]])
             .unwrap();
@@ -674,7 +550,7 @@ mod tests {
 
     #[test]
     fn wraps_and_splits_long_words() {
-        let font = Font::load(FONT).expect("font");
+        let font = Fonts::load().expect("font");
         let lines = wrap(
             &font,
             &tokenize(&[Span::plain("a ".repeat(200))]),
@@ -697,7 +573,7 @@ mod tests {
 
     #[test]
     fn long_unicode_word_preserves_text_and_style_at_narrow_widths() {
-        let font = Font::load(FONT).expect("font");
+        let font = Fonts::load().expect("font");
         let text = "éЖ界".repeat(20_000);
         let tokens = tokenize(&[Span {
             text: text.clone(),
@@ -725,7 +601,7 @@ mod tests {
 
     #[test]
     fn wrapping_keeps_breaks_and_fills_the_last_split_line() {
-        let font = Font::load(FONT).expect("font");
+        let font = Fonts::load().expect("font");
         let width = font.width("www", 10.0) + 0.01;
         let lines = wrap(
             &font,
@@ -808,5 +684,64 @@ mod tests {
                 "missing {needle:?} in {extracted:?}"
             );
         }
+    }
+
+    /// The text Poppler reads back from `blocks`, without direction marks.
+    fn extracted(blocks: &[Block]) -> Option<String> {
+        let tools = crate::externals::Toolbox::detect(None);
+        let pdftotext = tools.get(crate::externals::External::Pdftotext)?;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pdf = dir.path().join("doc.pdf");
+        render(blocks, &pdf).expect("render");
+        let run = std::process::Command::new(pdftotext)
+            .args(["-enc", "UTF-8"])
+            .arg(&pdf)
+            .arg("-")
+            .output()
+            .expect("pdftotext");
+        assert!(run.status.success());
+        let mut text = String::from_utf8(run.stdout).expect("UTF-8");
+        text.retain(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'));
+        Some(text)
+    }
+
+    #[test]
+    fn hebrew_and_arabic_can_be_read_and_searched() {
+        let Some(text) = extracted(&[
+            Block::Heading(1, "דוח רבעוני".into()),
+            Block::Paragraph(vec![Span::plain("המחיר עלה ב-25 אחוז (USB) ← בשנת 2024.")]),
+            Block::ListItem(vec![Span::plain("مرحبا بالعالم")]),
+            Block::Paragraph(vec![Span::plain("السلام جديد")]),
+            Block::Table(vec![vec!["שם".into(), "סכום".into()]]),
+        ]) else {
+            return;
+        };
+        for needle in [
+            "דוח רבעוני",
+            "המחיר עלה",
+            "25",
+            "USB",
+            "←",
+            "2024",
+            "مرحبا",
+            "بالعالم",
+            "السلام",
+            "جديد",
+            "שם",
+            "סכום",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text:?}");
+        }
+        assert!(!text.contains('?'), "{text:?}");
+    }
+
+    #[test]
+    fn a_table_row_taller_than_a_page_keeps_all_its_text() {
+        let long: Vec<String> = (0..3_000).map(|n| format!("w{n}")).collect();
+        let Some(text) = extracted(&[Block::Table(vec![vec![long.join(" "), "b".into()]])]) else {
+            return;
+        };
+        assert!(text.contains("w0 "), "{text:?}");
+        assert!(text.contains("w2999"), "the end of the cell is lost");
     }
 }

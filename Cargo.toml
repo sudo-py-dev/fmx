@@ -28,6 +28,8 @@ eframe = { version = "0.37", default-features = false, features = [
 ] }
 epaint_default_fonts = "0.37"
 flate2 = "1.1.10"
+# Orders and joins Hebrew and Arabic letters in PDFs; egui already builds both in.
+harfrust = "0.12"
 image = { version = "0.25", default-features = false, features = [
     "bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp",
 ] }
@@ -46,6 +48,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
     "ansi", "env-filter", "fmt", "registry", "std", "tracing-log",
 ] }
 ttf-parser = "0.25"
+unicode-bidi = "0.3"
 ureq = "3"
 url = "2"
 # GNOME-style (Adwaita) title bar with a title and real close/minimize/maximize
