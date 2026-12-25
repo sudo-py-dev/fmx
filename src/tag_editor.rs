@@ -1,8 +1,12 @@
 //! Per-file tag drafts. Probe results fill untouched fields; user edits always win.
 use super::*;
 use crate::options::MediaToolOptions;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Draft {
+    /// Different for every draft. It names the cover dialog, so a cover chosen
+    /// for a file that was removed never lands on the same file added again.
+    id: u64,
     values: MediaToolOptions,
     loaded: bool,
     available: bool,
@@ -22,7 +26,9 @@ impl Draft {
             .into_iter()
             .find(|f| f.ext().eq_ignore_ascii_case(ext))
             .unwrap_or(AudioFormat::Mp3);
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             values: MediaToolOptions {
                 tag_format,
                 tag_explicit: true,
@@ -80,12 +86,6 @@ impl Draft {
             }
         }
     }
-}
-
-/// The dialog that asks for the cover of `file`. Named by file, so a cover
-/// never lands on another one.
-pub(super) fn cover_dialog(file: &Path) -> (&'static str, &Path) {
-    ("cover", file)
 }
 
 #[derive(Default)]
@@ -262,7 +262,7 @@ impl TagEditor {
                 }
                 ui.horizontal_wrapped(|ui| {
                     if let Some(path) =
-                        choose_button(ui, cover_dialog(selected), &["jpg", "jpeg", "png"])
+                        choose_button(ui, ("cover", draft.id), &["jpg", "jpeg", "png"])
                     {
                         draft.cover_error = crate::tagging::validate_cover(&path).is_err();
                         if !draft.cover_error {
@@ -628,6 +628,23 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    #[test]
+    fn a_file_added_again_does_not_get_the_cover_chosen_before() {
+        let (a, b) = (PathBuf::from("a.mp3"), PathBuf::from("b.mp3"));
+        let details = HashMap::new();
+        let mut editor = TagEditor::default();
+        editor.sync(std::slice::from_ref(&a), &details);
+        let before = editor.drafts[&a].id;
+        editor.sync(&[a.clone(), b.clone()], &details);
+        assert_eq!(editor.drafts[&a].id, before, "still the same file");
+        assert_ne!(editor.drafts[&b].id, before);
+        // Removed, with another file queued in between.
+        editor.sync(std::slice::from_ref(&b), &details);
+        editor = TagEditor::default();
+        editor.sync(std::slice::from_ref(&a), &details);
+        assert_ne!(editor.drafts[&a].id, before);
     }
 
     #[test]

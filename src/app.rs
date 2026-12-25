@@ -1028,7 +1028,6 @@ impl FmxApp {
                     .into_iter()
                     .for_each(|s| self.queue.push_titled(s, title.clone()));
                 // A dialog still open for these files must not change the next ones.
-                self.forget_cover_dialogs(ctx);
                 picker::forget(ctx, [SUBTITLE, WATERMARK].map(Id::unique));
                 self.files.clear();
                 self.invalidate_input_picker();
@@ -1049,11 +1048,6 @@ impl FmxApp {
             }
             Err(e) => self.toasts.push(ToastKind::Error, e.to_string()),
         }
-    }
-
-    fn forget_cover_dialogs(&self, ctx: &egui::Context) {
-        let name = |file: &PathBuf| Id::unique(tag_editor::cover_dialog(file));
-        picker::forget(ctx, self.files.iter().map(name));
     }
 
     fn can_enqueue(&self) -> bool {
@@ -3291,7 +3285,6 @@ impl FmxApp {
                 .on_hover_text(tr("action.clear"))
                 .clicked()
             {
-                self.forget_cover_dialogs(ui.ctx());
                 self.files.clear();
                 self.invalidate_input_picker();
             }
@@ -7930,11 +7923,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("clip.mp4");
         std::fs::write(&clip, []).unwrap();
-        let cover = Id::unique(tag_editor::cover_dialog(&clip));
         for (name, kept) in [
             (Id::unique(SUBTITLE), false),
             (Id::unique(WATERMARK), false),
-            (cover, false),
             (Id::unique("sound"), true),
         ] {
             let mut app = test_app(&ctx);
