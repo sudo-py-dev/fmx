@@ -5428,7 +5428,7 @@ fn media_info_dialog(ctx: &egui::Context, dialog: &MediaInfoDialog) -> egui::Mod
             ui.add_space(8.0);
             ScrollArea::vertical()
                 .id_salt("media_info_body")
-                .max_height((screen.height() - 180.0).max(40.0))
+                .max_height((screen.height() - 204.0).max(40.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     media_info_contents(ui, dialog);
