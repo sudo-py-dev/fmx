@@ -281,7 +281,10 @@ fn style_for(base: &egui::Style, p: &Palette, dark: bool, reduce_motion: bool) -
         color: Color32::from_black_alpha(shadow_alpha),
     };
     v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.45 } else { 0.25 });
-    v.selection.stroke = Stroke::new(2.0, p.accent);
+    // Also the text of a selected choice, on the fill above: the accent alone
+    // is too close to it.
+    let selected = p.accent.lerp_to_gamma(p.text, 0.65);
+    v.selection.stroke = Stroke::new(2.0, selected);
     v.handle_shape = egui::style::HandleShape::Circle;
     v.slider_trailing_fill = true;
     v.striped = true;
@@ -383,6 +386,20 @@ mod tests {
                 assert!(contrast(p.text_weak, bg) >= 4.5, "secondary text");
             }
             assert!(contrast(p.on_accent, p.accent) >= 3.0, "button label");
+        }
+    }
+
+    /// A selected choice is text in the selection's color on its fill.
+    #[test]
+    fn selected_choices_stay_readable() {
+        for (p, dark) in [(DARK, true), (LIGHT, false)] {
+            let style = style_for(&egui::Style::default(), &p, dark, true);
+            let selection = style.visuals.selection;
+            for bg in [p.panel, p.surface, p.sunken] {
+                let fill = bg.blend(selection.bg_fill);
+                let ratio = contrast(selection.stroke.color, fill);
+                assert!(ratio >= 4.5, "dark {dark}: {ratio:.1}");
+            }
         }
     }
 
