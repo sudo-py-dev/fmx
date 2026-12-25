@@ -103,6 +103,8 @@ const SETTINGS_COMPACT_WIDTH: f32 = 600.0;
 const SETTINGS_SCREEN_MARGIN: f32 = 80.0;
 /// Task-list files larger than this are refused.
 const MAX_TASK_LIST_BYTES: u64 = 10 << 20;
+/// How often the added files are looked up on the disk again.
+const FILE_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// The names of the dialogs for task lists.
 const SAVE_LIST: &str = "save_task_list";
 const LOAD_LIST: &str = "load_task_list";
@@ -239,6 +241,10 @@ pub struct FmxApp {
     toolbox: Toolbox,
     tool: Tool,
     files: Vec<PathBuf>,
+    /// The first added file that is gone, as of the last look at the disk.
+    missing_file: Option<PathBuf>,
+    /// When the disk was last asked, and how many files there were.
+    files_checked: Option<(Instant, usize)>,
     /// Changes when files of an open dialog are no longer wanted.
     input_generation: u64,
     url: String,
@@ -378,6 +384,8 @@ impl FmxApp {
             queue: Queue::new(),
             toolbox,
             files: Vec::new(),
+            missing_file: None,
+            files_checked: None,
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
@@ -1074,11 +1082,10 @@ impl FmxApp {
             }
             InputKind::Capture => None,
             _ => {
-                if let Some(missing) = self.files.iter().find(|p| !p.exists()) {
-                    return Some(trf(
-                        "error.io",
-                        &[("error", &format!("file not found: {}", missing.display()))],
-                    ));
+                if let Some(missing) = &self.missing_file
+                    && self.files.contains(missing)
+                {
+                    return Some(trf("need.file_missing", &[("file", &file_name(missing))]));
                 }
                 match self.tool.arity() {
                     InputArity::Exactly(n) if count != n => {
@@ -1092,6 +1099,24 @@ impl FmxApp {
                     _ => None,
                 }
             }
+        }
+    }
+
+    /// Looks whether the added files are still there: when the list changes,
+    /// and once a second, not in every frame. Files can be on a slow disk.
+    fn check_files(&mut self, ctx: &egui::Context) {
+        let count = self.files.len();
+        let fresh = self
+            .files_checked
+            .is_some_and(|(at, n)| n == count && at.elapsed() < FILE_CHECK_EVERY);
+        if fresh {
+            return;
+        }
+        self.missing_file = self.files.iter().find(|p| !p.exists()).cloned();
+        self.files_checked = Some((Instant::now(), count));
+        if self.missing_file.is_some() {
+            // Notice when the file comes back, too.
+            ctx.request_repaint_after(FILE_CHECK_EVERY);
         }
     }
 
@@ -7620,6 +7645,7 @@ impl eframe::App for FmxApp {
         self.poll_update(&ctx);
         self.poll_link(&ctx);
         self.take_picked_files(&ctx);
+        self.check_files(&ctx);
         self.poll_details();
         let p = theme::palette(ui);
 
@@ -7822,6 +7848,42 @@ mod tests {
         assert_eq!(stacked_files_help("Add files.", false), "Add files.");
     }
 
+    fn test_app(ctx: &egui::Context) -> FmxApp {
+        FmxApp::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            Launch {
+                request: instance::Request::Focus,
+                self_test: true,
+                single_instance: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_file_that_disappears_is_named_and_blocks_the_queue() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.tool = Tool::ToVideo(VideoFormat::Mp4);
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        app.files = vec![clip.clone()];
+        app.check_files(&ctx);
+        assert_eq!(app.input_missing(), None);
+
+        std::fs::remove_file(&clip).unwrap();
+        app.check_files(&ctx);
+        assert_eq!(app.input_missing(), None, "not looked up in every frame");
+        app.files_checked = None;
+        app.check_files(&ctx);
+        let expected = trf("need.file_missing", &[("file", &"clip.mp4")]);
+        assert_eq!(app.input_missing(), Some(expected));
+
+        // Taking the file off the list is enough, without another look.
+        app.files = vec![dir.path().to_path_buf()];
+        assert_eq!(app.input_missing(), None);
+    }
+
     #[test]
     fn input_folder_scan_keeps_supported_files_in_sorted_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -7892,15 +7954,7 @@ mod tests {
     #[test]
     fn settings_dialog_switches_navigation_between_narrow_and_wide_windows() {
         let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = FmxApp::new(
-            &cc,
-            Launch {
-                request: instance::Request::Focus,
-                self_test: true,
-                single_instance: false,
-            },
-        );
+        let mut app = test_app(&ctx);
         app.show_settings = true;
         theme::apply(&ctx, ThemeChoice::Light, true);
         ctx.enable_accesskit();
@@ -7976,15 +8030,7 @@ mod tests {
         ] {
             for tab in SettingsTab::ALL {
                 let ctx = egui::Context::default();
-                let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-                let mut app = FmxApp::new(
-                    &cc,
-                    Launch {
-                        request: instance::Request::Focus,
-                        self_test: true,
-                        single_instance: false,
-                    },
-                );
+                let mut app = test_app(&ctx);
                 app.show_settings = true;
                 app.settings_tab = tab;
                 theme::apply(&ctx, ThemeChoice::Light, true);
@@ -8028,15 +8074,7 @@ mod tests {
                 Tool::RemoveImageMetadata,
             ] {
                 let ctx = egui::Context::default();
-                let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-                let mut app = FmxApp::new(
-                    &cc,
-                    Launch {
-                        request: instance::Request::Focus,
-                        self_test: true,
-                        single_instance: false,
-                    },
-                );
+                let mut app = test_app(&ctx);
                 app.tool = tool;
                 theme::apply(&ctx, ThemeChoice::Light, true);
                 for _ in 0..4 {

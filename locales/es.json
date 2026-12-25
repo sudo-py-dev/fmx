@@ -428,6 +428,7 @@
   "need.url": "Pega una dirección web para continuar.",
   "need.device": "Indica la unidad para continuar.",
   "need.drive_missing": "No hay ninguna unidad en {path}. Conecta una o elige otra unidad.",
+  "need.file_missing": "«{file}» se movió o se eliminó. Quítalo de la lista o añádelo de nuevo.",
   "preview.add_file_first": "Añade un vídeo en el paso 1 para verlo aquí.",
   "preview.same_for_all": "Se usan los mismos ajustes para todos los archivos de la lista.",
   "preview.set_start_hint": "La parte que se conserva empieza en la imagen actual.",
