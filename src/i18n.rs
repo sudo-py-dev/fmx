@@ -379,15 +379,81 @@ mod tests {
         assert!(missing.is_empty(), "missing locale keys: {missing:?}");
     }
 
+    /// Source code without its `//` and `/* */` comments. Those marks inside a
+    /// text, as in a web address, stay.
+    fn without_comments(source: &str) -> String {
+        let mut code = String::with_capacity(source.len());
+        let mut rest = source;
+        while let Some(first) = rest.chars().next() {
+            let end_of = |mark: &str, from: usize| {
+                rest[from..]
+                    .find(mark)
+                    .map_or(rest.len(), |at| from + at + mark.len())
+            };
+            if rest.starts_with("//") {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+                continue;
+            }
+            if rest.starts_with("/*") {
+                rest = &rest[end_of("*/", 2)..];
+                continue;
+            }
+            let raw = rest.strip_prefix('r').map(|r| r.trim_start_matches('#'));
+            let length = if let Some(text) = raw.filter(|r| r.starts_with('"')) {
+                let start = rest.len() - text.len();
+                end_of(&format!("\"{}", "#".repeat(start - 1)), start + 1)
+            } else if first == '"' {
+                let mut escaped = false;
+                let close = rest[1..].find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                close.map_or(rest.len(), |at| at + 2)
+            } else if rest.starts_with("'\"'") {
+                3
+            } else if rest.starts_with("'\\\"'") {
+                4
+            } else {
+                first.len_utf8()
+            };
+            code.push_str(&rest[..length]);
+            rest = &rest[length..];
+        }
+        code
+    }
+
+    #[test]
+    fn only_comments_are_removed_from_code() {
+        for (source, expected) in [
+            (
+                "let x = 0; // tr(\"old\")\ntr(\"new\");",
+                "let x = 0; \ntr(\"new\");",
+            ),
+            ("a(); /* tr(\"old\")\n tr(\"old\") */ b();", "a();  b();"),
+            ("// tr(\"old\")", ""),
+        ] {
+            assert_eq!(without_comments(source), expected);
+        }
+        for kept in [
+            r#"open("https://a.b/*"); tr("new");"#,
+            r#"split('"'); split('\"'); tr("a \" // b\\");"#,
+            r##"json(r#"{"a": "//"}"#); path(r"C:\"); tr("new");"##,
+        ] {
+            assert_eq!(without_comments(kept), kept);
+        }
+    }
+
     /// The code of a source file that ends up in the app: no comments, and no
     /// `#[cfg(test)]` items, which end at the first line that closes them.
     fn app_code(source: &str) -> String {
         let mut code = String::with_capacity(source.len());
+        let source = without_comments(source);
         let mut lines = source.lines();
         while let Some(line) = lines.next() {
             if line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test") {
                 lines.by_ref().find(|line| line.starts_with('}'));
-            } else if !line.trim_start().starts_with("//") {
+            } else if !line.trim().is_empty() {
                 code.push_str(line);
                 code.push('\n');
             }
