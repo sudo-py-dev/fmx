@@ -32,6 +32,7 @@ use crate::options::{
     self, Channels, Corner, DownloadKind, Edit, FrameMode, HwAccel, MixLayout, Options, Quality,
     Rect, Resolution, Rotation, SlideTransition,
 };
+use crate::picker;
 use crate::preview::{Mode as PreviewMode, Preview};
 use crate::process::spawn_detached;
 use crate::queue::{Job, JobId, JobState, Notifier, Queue};
@@ -102,44 +103,15 @@ const SETTINGS_COMPACT_WIDTH: f32 = 600.0;
 const SETTINGS_SCREEN_MARGIN: f32 = 80.0;
 /// Task-list files larger than this are refused.
 const MAX_TASK_LIST_BYTES: u64 = 10 << 20;
+/// The names of the dialogs for task lists.
+const SAVE_LIST: &str = "save_task_list";
+const LOAD_LIST: &str = "load_task_list";
 /// Folder scans stop after this many files.
 const MAX_SCAN_FILES: usize = 10_000;
 /// Frames a `--self-test` run draws before closing.
 const SELF_TEST_FRAMES: u32 = 30;
 /// Progress below this is too early to estimate time left.
 const MIN_PROGRESS_FOR_ETA: f32 = 0.03;
-
-/// A Linux input picker runs away from the window event loop.
-#[cfg(target_os = "linux")]
-struct InputPicker {
-    generation: u64,
-    rx: mpsc::Receiver<Option<Vec<PathBuf>>>,
-}
-
-#[cfg(target_os = "linux")]
-impl InputPicker {
-    fn start(
-        generation: u64,
-        notify: Notifier,
-        work: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-            notify();
-        });
-        Self { generation, rx }
-    }
-
-    /// None means still open; Some(None) means cancelled, stale, or failed.
-    fn poll(&self, generation: u64) -> Option<Option<Vec<PathBuf>>> {
-        match self.rx.try_recv() {
-            Ok(paths) if self.generation == generation => Some(paths),
-            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => Some(None),
-            Err(mpsc::TryRecvError::Empty) => None,
-        }
-    }
-}
 
 /// What a pasted link points to, fetched with yt-dlp before downloading.
 struct LinkPreview {
@@ -267,9 +239,7 @@ pub struct FmxApp {
     toolbox: Toolbox,
     tool: Tool,
     files: Vec<PathBuf>,
-    #[cfg(target_os = "linux")]
-    input_picker: Option<InputPicker>,
-    #[cfg(target_os = "linux")]
+    /// Changes when files of an open dialog are no longer wanted.
     input_generation: u64,
     url: String,
     toasts: Toasts,
@@ -408,9 +378,6 @@ impl FmxApp {
             queue: Queue::new(),
             toolbox,
             files: Vec::new(),
-            #[cfg(target_os = "linux")]
-            input_picker: None,
-            #[cfg(target_os = "linux")]
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
@@ -782,7 +749,6 @@ impl FmxApp {
             self.files.clear();
         }
         if tool != self.tool {
-            #[cfg(target_os = "linux")]
             self.invalidate_input_picker();
             self.preview = None;
             self.preview_index = 0;
@@ -949,37 +915,16 @@ impl FmxApp {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn invalidate_input_picker(&mut self) {
         self.input_generation = self.input_generation.wrapping_add(1);
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_input_picker(&mut self, work: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static) {
-        if self.input_picker.is_none() {
-            self.input_picker = Some(InputPicker::start(
-                self.input_generation,
-                Arc::clone(&self.notifier),
-                work,
-            ));
-        }
+    /// The dialogs that add files, as long as the same tool is open.
+    fn input_dialog(&self) -> Id {
+        Id::unique(("add_files", self.input_generation))
     }
 
-    #[cfg(target_os = "linux")]
-    fn poll_input_picker(&mut self) {
-        if let Some(result) = self
-            .input_picker
-            .as_ref()
-            .and_then(|picker| picker.poll(self.input_generation))
-        {
-            self.input_picker = None;
-            if let Some(paths) = result {
-                self.add_files(paths);
-            }
-        }
-    }
-
-    fn pick_files(&mut self) {
+    fn pick_files(&self, ctx: &egui::Context) {
         let kind = self.tool.input_kind();
         // Translations are captured before the background thread starts.
         let supported = tr("filter.supported");
@@ -998,41 +943,26 @@ impl FmxApp {
                 dialog.add_filter(all, &["*"]).pick_files()
             }
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.input_dialog(), pick);
     }
 
     /// Adds every matching file under a folder, recursively.
-    fn add_folder(&mut self) {
+    fn add_folder(&self, ctx: &egui::Context) {
         let kind = self.tool.input_kind();
         let pick = move || {
             let root = rfd::FileDialog::new().pick_folder()?;
             Some(scan_input_folder(root, kind))
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.input_dialog(), pick);
     }
 
-    fn pick_iso_files(&mut self) {
+    fn pick_iso_files(&self, ctx: &egui::Context) {
         let pick = || {
             rfd::FileDialog::new()
                 .add_filter("ISO", &["iso"])
                 .pick_files()
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.input_dialog(), pick);
     }
 
     fn enqueue(&mut self) {
@@ -1074,7 +1004,6 @@ impl FmxApp {
                     .into_iter()
                     .for_each(|s| self.queue.push_titled(s, title.clone()));
                 self.files.clear();
-                #[cfg(target_os = "linux")]
                 self.invalidate_input_picker();
                 self.tag_editor = tag_editor::TagEditor::default();
                 self.url.clear();
@@ -1208,7 +1137,7 @@ impl FmxApp {
             }
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ADD_FILES)) {
-            self.pick_files();
+            self.pick_files(ctx);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ENQUEUE)) && self.can_enqueue() {
             self.enqueue();
@@ -1272,7 +1201,20 @@ impl FmxApp {
 
     // ── Task lists ──────────────────────────────────────────────────────
 
-    fn save_task_list(&mut self) {
+    /// Handles the files chosen in the dialogs that no single control owns.
+    fn take_picked_files(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = picker::take(ctx, self.input_dialog()) {
+            self.add_files(paths);
+        }
+        if let Some(path) = take_one(ctx, SAVE_LIST) {
+            self.save_task_list(&path);
+        }
+        if let Some(path) = take_one(ctx, LOAD_LIST) {
+            self.load_task_list(&path);
+        }
+    }
+
+    fn save_task_list(&mut self, path: &Path) {
         let specs: Vec<&JobSpec> = self
             .queue
             .jobs()
@@ -1280,16 +1222,9 @@ impl FmxApp {
             .filter(|j| !matches!(j.state, JobState::Done { .. }))
             .map(|j| &j.spec)
             .collect();
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.task_list"), &["json"])
-            .set_file_name("fmx-tasks.json")
-            .save_file()
-        else {
-            return;
-        };
         let result = serde_json::to_vec_pretty(&specs)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&path, bytes));
+            .and_then(|bytes| std::fs::write(path, bytes));
         match result {
             Ok(()) => self.toasts.push(
                 ToastKind::Success,
@@ -1301,18 +1236,12 @@ impl FmxApp {
         }
     }
 
-    fn load_task_list(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.task_list"), &["json"])
-            .pick_file()
-        else {
-            return;
-        };
-        let read = std::fs::metadata(&path).and_then(|m| {
+    fn load_task_list(&mut self, path: &Path) {
+        let read = std::fs::metadata(path).and_then(|m| {
             if m.len() > MAX_TASK_LIST_BYTES {
                 Err(std::io::Error::other(tr("error.list_too_big")))
             } else {
-                std::fs::read(&path)
+                std::fs::read(path)
             }
         });
         let parsed = read
@@ -1533,11 +1462,18 @@ impl FmxApp {
                     .clicked();
             });
         });
+        let filter = tr("filter.task_list");
         if save {
-            self.save_task_list();
+            picker::open(ui.ctx(), Id::unique(SAVE_LIST), move || {
+                let dialog = rfd::FileDialog::new().add_filter(filter, &["json"]);
+                Some(vec![dialog.set_file_name("fmx-tasks.json").save_file()?])
+            });
         }
         if load {
-            self.load_task_list();
+            picker::open(ui.ctx(), Id::unique(LOAD_LIST), move || {
+                let dialog = rfd::FileDialog::new().add_filter(filter, &["json"]);
+                Some(vec![dialog.pick_file()?])
+            });
         }
     }
 
@@ -1592,7 +1528,7 @@ impl FmxApp {
     }
 
     fn output_dir_picker(&mut self, ui: &mut egui::Ui) {
-        if widgets::button(
+        let change = widgets::button(
             ui,
             Some(icons::FOLDER),
             tr("action.change"),
@@ -1600,9 +1536,10 @@ impl FmxApp {
             Size::Small,
         )
         .on_hover_text(tr("hint.output_change"))
-        .clicked()
-            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        {
+        .clicked();
+        if let Some(dir) = picker::choose(ui.ctx(), Id::unique("output_folder"), change, || {
+            rfd::FileDialog::new().pick_folder()
+        }) {
             self.settings.output_dir = Some(dir);
         }
         if self.settings.output_dir.is_some()
@@ -2264,11 +2201,9 @@ impl FmxApp {
                                 );
                             }
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button(tr("action.choose")).clicked()
-                                    && let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
-                                        .pick_file()
-                                {
+                                let choose = ui.button(tr("action.choose")).clicked();
+                                let exts = &["png", "jpg", "jpeg", "webp"];
+                                if let Some(path) = choose_file(ui, "watermark", choose, exts) {
                                     opts.edit.watermark = Some(path);
                                 }
                                 if opts.edit.watermark.is_some()
@@ -3184,7 +3119,7 @@ impl FmxApp {
             .on_hover_text(ui.ctx().format_shortcut(&ADD_FILES))
             .clicked()
             {
-                self.pick_files();
+                self.pick_files(ui.ctx());
             }
             return;
         }
@@ -3236,7 +3171,7 @@ impl FmxApp {
             Some(FileAction::Info(i)) => self.show_media_info(i, ui.ctx()),
             Some(FileAction::Preview(i)) if inline => self.preview_index = i,
             Some(FileAction::Preview(i)) => self.open_preview(i, ui.ctx()),
-            Some(FileAction::Add) => self.pick_files(),
+            Some(FileAction::Add) => self.pick_files(ui.ctx()),
             None => {}
         }
     }
@@ -3278,7 +3213,7 @@ impl FmxApp {
                     .on_hover_text(ui.ctx().format_shortcut(&ADD_FILES))
                     .clicked()
                 {
-                    self.pick_files();
+                    self.pick_files(ui.ctx());
                 }
             }
             if kind == InputKind::Disc
@@ -3291,7 +3226,7 @@ impl FmxApp {
                 )
                 .clicked()
             {
-                self.pick_iso_files();
+                self.pick_iso_files(ui.ctx());
             }
             if !kind.picks_folders()
                 && widgets::button(
@@ -3308,7 +3243,7 @@ impl FmxApp {
                 ))
                 .clicked()
             {
-                self.add_folder();
+                self.add_folder(ui.ctx());
             }
             if has_files
                 && widgets::button(
@@ -3322,7 +3257,6 @@ impl FmxApp {
                 .clicked()
             {
                 self.files.clear();
-                #[cfg(target_os = "linux")]
                 self.invalidate_input_picker();
             }
         });
@@ -3713,7 +3647,12 @@ impl FmxApp {
                 );
                 if !opts.edit.match_subtitles {
                     row(ui, tr("option.subtitle_file"), |ui| {
-                        file_slot(ui, &mut opts.edit.subtitle, &["srt", "ass", "ssa", "vtt"]);
+                        file_slot(
+                            ui,
+                            "subtitle",
+                            &mut opts.edit.subtitle,
+                            &["srt", "ass", "ssa", "vtt"],
+                        );
                     });
                 }
             }
@@ -4209,7 +4148,12 @@ impl FmxApp {
                         });
                     });
                     row(ui, tr("option.subtitles"), |ui| {
-                        file_slot(ui, &mut edit.subtitle, &["srt", "ass", "ssa", "vtt"]);
+                        file_slot(
+                            ui,
+                            "subtitle",
+                            &mut edit.subtitle,
+                            &["srt", "ass", "ssa", "vtt"],
+                        );
                     });
                     watermark_row(ui, edit, "wm_corner");
                 }
@@ -4715,6 +4659,7 @@ impl FmxApp {
             CompletionSound::Victory => tr("settings.sound_victory"),
             CompletionSound::Custom(_) => tr("settings.sound_custom"),
         };
+        let mut browse = false;
         ComboBox::from_id_salt("completion_sound")
             .selected_text(label_for(&self.settings.completion_sound))
             .show_ui(ui, |ui| {
@@ -4738,9 +4683,9 @@ impl FmxApp {
                         if ui.selectable_label(selected, text).clicked() {
                             if !is_custom_variant {
                                 self.settings.completion_sound = choice;
-                            } else if !currently_custom && let Some(file) = pick_sound_file() {
+                            } else if !currently_custom {
                                 // Picking "Custom file…" asks for the file right away.
-                                self.settings.completion_sound = CompletionSound::Custom(file);
+                                browse = true;
                             }
                         }
                     }
@@ -4761,18 +4706,18 @@ impl FmxApp {
                 self.toolbox.get(External::Ffmpeg).map(Path::to_path_buf),
             );
         }
-        if let CompletionSound::Custom(path) = &mut self.settings.completion_sound
-            && widgets::icon_button(
+        if matches!(self.settings.completion_sound, CompletionSound::Custom(_)) {
+            browse |= widgets::icon_button(
                 ui,
                 icons::FOLDER_OPEN,
                 tr("action.browse"),
                 Kind::Ghost,
                 Size::Regular,
             )
-            .clicked()
-            && let Some(file) = pick_sound_file()
-        {
-            *path = file;
+            .clicked();
+        }
+        if let Some(file) = choose_file(ui, "sound", browse, sound::CUSTOM_EXTENSIONS) {
+            self.settings.completion_sound = CompletionSound::Custom(file);
         }
     }
 
@@ -4871,16 +4816,15 @@ impl FmxApp {
                     self.settings.ffmpeg_path = None;
                     self.toolbox = Toolbox::detect(None);
                 }
-                if widgets::icon_button(
+                let browse = widgets::icon_button(
                     ui,
                     icons::FOLDER_OPEN,
                     tr("action.browse"),
                     Kind::Ghost,
                     Size::Regular,
                 )
-                .clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
+                .clicked();
+                if let Some(path) = choose_file(ui, "ffmpeg", browse, &[]) {
                     self.settings.ffmpeg_path = Some(path);
                     self.toolbox = Toolbox::detect(self.settings.ffmpeg_path.as_deref());
                 }
@@ -6922,16 +6866,15 @@ fn download_rows(ui: &mut egui::Ui, d: &mut options::DownloadOptions, best: Opti
                             .char_limit(4096)
                             .desired_width(140.0),
                     );
-                    if widgets::button(
+                    let browse = widgets::button(
                         ui,
                         Some(icons::FOLDER_OPEN),
                         tr("action.browse"),
                         Kind::Secondary,
                         Size::Small,
                     )
-                    .clicked()
-                        && let Some(path) = rfd::FileDialog::new().pick_file()
-                    {
+                    .clicked();
+                    if let Some(path) = choose_file(ui, "cookies", browse, &[]) {
                         d.cookies_file = path.to_string_lossy().into_owned();
                     }
                 },
@@ -7232,6 +7175,7 @@ fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {
     row(ui, tr("option.watermark"), |ui| {
         file_slot(
             ui,
+            "watermark",
             &mut edit.watermark,
             &["png", "jpg", "jpeg", "webp", "bmp"],
         );
@@ -7245,20 +7189,55 @@ fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {
     });
 }
 
-/// A file picker slot showing the chosen file with a clear button.
-fn file_slot(ui: &mut egui::Ui, slot: &mut Option<PathBuf>, exts: &[&str]) {
-    if widgets::button(
+/// Asks for one file when `clicked` and returns it when it is chosen. `name`
+/// tells the dialogs apart; no `exts` means any file.
+fn choose_file(
+    ui: &egui::Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    clicked: bool,
+    exts: &'static [&'static str],
+) -> Option<PathBuf> {
+    let supported = tr("filter.supported");
+    picker::choose(ui.ctx(), Id::unique(name), clicked, move || {
+        let dialog = rfd::FileDialog::new();
+        if exts.is_empty() {
+            dialog.pick_file()
+        } else {
+            dialog.add_filter(supported, exts).pick_file()
+        }
+    })
+}
+
+/// The "Choose" button of a setting that is a file.
+pub(crate) fn choose_button(
+    ui: &mut egui::Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    exts: &'static [&'static str],
+) -> Option<PathBuf> {
+    let clicked = widgets::button(
         ui,
         Some(icons::FOLDER_OPEN),
         tr("action.choose"),
         Kind::Secondary,
         Size::Small,
     )
-    .clicked()
-        && let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.supported"), exts)
-            .pick_file()
-    {
+    .clicked();
+    choose_file(ui, name, clicked, exts)
+}
+
+/// The file chosen in the dialog called `name`.
+fn take_one(ctx: &egui::Context, name: &str) -> Option<PathBuf> {
+    picker::take(ctx, Id::unique(name))?.pop()
+}
+
+/// A file picker slot showing the chosen file with a clear button.
+fn file_slot(
+    ui: &mut egui::Ui,
+    name: &str,
+    slot: &mut Option<PathBuf>,
+    exts: &'static [&'static str],
+) {
+    if let Some(path) = choose_button(ui, name, exts) {
         *slot = Some(path);
     }
     if let Some(path) = slot.as_ref() {
@@ -7573,20 +7552,13 @@ fn desktop_notification(title: &str, body: &str) {
     }
 }
 
-/// Asks for an audio file to use as the completion sound.
-fn pick_sound_file() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter(tr("settings.sound_custom"), sound::CUSTOM_EXTENSIONS)
-        .pick_file()
-}
-
-/// Powers the computer off (the user opted in and saw a countdown).
 /// Whether a finished queue may power the machine off: something succeeded,
 /// nothing failed or was cancelled, and nothing is still waiting or running.
 fn shutdown_allowed(counts: &crate::queue::Counts) -> bool {
     counts.done > 0 && counts.failed == 0 && counts.running + counts.queued == 0
 }
 
+/// Powers the computer off (the user opted in and saw a countdown).
 fn power_off() {
     let result = if cfg!(windows) {
         spawn_detached("shutdown", ["/s", "/t", "0"])
@@ -7647,8 +7619,7 @@ impl eframe::App for FmxApp {
         self.check_after_done(&ctx);
         self.poll_update(&ctx);
         self.poll_link(&ctx);
-        #[cfg(target_os = "linux")]
-        self.poll_input_picker();
+        self.take_picked_files(&ctx);
         self.poll_details();
         let p = theme::palette(ui);
 
@@ -7849,55 +7820,6 @@ mod tests {
     fn stacked_editor_keeps_settings_near_the_files() {
         assert_eq!(stacked_files_help("Add files.", true), "");
         assert_eq!(stacked_files_help("Add files.", false), "Add files.");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn input_picker_keeps_the_caller_free_and_discards_stale_results() {
-        let (resume, wait) = mpsc::channel();
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            4,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            move || {
-                wait.recv().unwrap();
-                Some(vec![PathBuf::from("photo.png")])
-            },
-        );
-        assert_eq!(picker.poll(4), None);
-        resume.send(()).unwrap();
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(picker.poll(5), Some(None));
-
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            7,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            || Some(vec![PathBuf::from("photo.png"), PathBuf::from("video.mp4")]),
-        );
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(
-            picker.poll(7),
-            Some(Some(vec![
-                PathBuf::from("photo.png"),
-                PathBuf::from("video.mp4")
-            ]))
-        );
-
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            8,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            || None,
-        );
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(picker.poll(8), Some(None));
     }
 
     #[test]

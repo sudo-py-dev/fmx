@@ -255,18 +255,9 @@ impl TagEditor {
                     ui.add(Label::new(safe_name(cover)).truncate());
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if widgets::button(
-                        ui,
-                        Some(icons::FOLDER_OPEN),
-                        tr("action.choose"),
-                        Kind::Secondary,
-                        Size::Small,
-                    )
-                    .clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .add_filter(tr("filter.supported"), &["jpg", "jpeg", "png"])
-                            .pick_file()
-                    {
+                    // Named by file, so a cover never lands on another one.
+                    let name = ("cover", selected.as_path());
+                    if let Some(path) = choose_button(ui, name, &["jpg", "jpeg", "png"]) {
                         draft.cover_error = crate::tagging::validate_cover(&path).is_err();
                         if !draft.cover_error {
                             draft.values.cover = Some(path);
