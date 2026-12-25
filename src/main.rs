@@ -26,6 +26,8 @@ mod imaging;
 mod instance;
 mod jobs;
 mod leaving;
+#[cfg(test)]
+mod media_tests;
 mod net;
 mod office;
 mod options;

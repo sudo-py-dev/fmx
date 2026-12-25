@@ -149,6 +149,7 @@ fn recipe(tool: Tool, input: &Input, output: &Path, opts: &Options) -> Result<Pl
                     VideoFormat::Mkv,
                     opts,
                     &Edit::default(),
+                    &input.info,
                     &[filters(false)?],
                     None,
                 ));
@@ -174,6 +175,7 @@ fn recipe(tool: Tool, input: &Input, output: &Path, opts: &Options) -> Result<Pl
                     VideoFormat::Mp4,
                     opts,
                     &Edit::default(),
+                    &input.info,
                     &[filter],
                     None,
                 ));

@@ -1011,7 +1011,7 @@ mod early_end_tests {
 /// at ffmpeg: `FMX_FFMPEG=/usr/bin/ffmpeg cargo test e2e -- --nocapture`.
 /// Document/ISO tools run when their programs are on `PATH`.
 #[cfg(test)]
-mod e2e {
+pub mod e2e {
     use super::*;
     use crate::catalog::{AudioFormat, ImageFormat, VideoFormat};
     use crate::jobs::{Selection, plan_jobs};
@@ -1736,7 +1736,7 @@ mod e2e {
     /// The ffmpeg the integration tests use, from `FMX_FFMPEG`. Without it they
     /// skip, unless `FMX_REQUIRE_FFMPEG` is set (CI does), which makes a
     /// missing or unusable ffmpeg a failure instead of a silent skip.
-    fn toolbox() -> Option<Toolbox> {
+    pub fn toolbox() -> Option<Toolbox> {
         let required = std::env::var_os("FMX_REQUIRE_FFMPEG").is_some();
         let Some(path) = std::env::var_os("FMX_FFMPEG") else {
             assert!(!required, "FMX_REQUIRE_FFMPEG is set but FMX_FFMPEG is not");
@@ -1759,7 +1759,7 @@ mod e2e {
         Some(toolbox)
     }
 
-    fn generate(ffmpeg: &Path, out: &Path, extra: &[impl AsRef<std::ffi::OsStr>]) {
+    pub fn generate(ffmpeg: &Path, out: &Path, extra: &[impl AsRef<std::ffi::OsStr>]) {
         let status = Command::new(ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(extra)
@@ -1841,7 +1841,7 @@ mod e2e {
     }
 
     /// Plans and runs one selection; returns the outputs or a failure label.
-    fn run(
+    pub fn run(
         toolbox: &Toolbox,
         tool: Tool,
         files: &[PathBuf],

@@ -228,6 +228,15 @@ fn scale_filter(max_height: u32) -> String {
     format!("scale=-2:'min({max_height},ih)'")
 }
 
+/// Cuts a last odd row or column: most video encoders need even sizes.
+const EVEN_SIZE: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0";
+
+/// [`EVEN_SIZE`] for pictures that need it, or whose size is not known.
+fn even_filter(info: &MediaInfo) -> Option<String> {
+    let even = |side: Option<u32>| side.is_some_and(|side| side.is_multiple_of(2));
+    (!even(info.width) || !even(info.height)).then(|| EVEN_SIZE.to_owned())
+}
+
 fn crop_filter(rect: Rect) -> String {
     format!("crop={}:{}:{}:{}", rect.w & !1, rect.h & !1, rect.x, rect.y)
 }
@@ -399,10 +408,38 @@ fn audio_rate(opts: &Options, high: &str, medium: &str, low: &str) -> String {
     )
 }
 
-/// Sample-rate, channel, and volume flags from the advanced audio settings.
-fn audio_tail(opts: &Options) -> Vec<OsString> {
+/// The sample rates an encoder takes, from low to high; empty when it takes all.
+fn encoder_rates(encoder: &str) -> &'static [u32] {
+    match encoder {
+        "libopus" => &[8_000, 12_000, 16_000, 24_000, 48_000],
+        "libmp3lame" => &[
+            8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
+        ],
+        // MP2 takes lower rates too, but not with the bitrates used here.
+        "mp2" | "ac3" => &[32_000, 44_100, 48_000],
+        "wmav2" => &[8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000],
+        "libopencore_amrnb" => &[8_000],
+        _ => &[],
+    }
+}
+
+/// The rate `encoder` takes that keeps what `wanted` asks for, or the next best.
+fn fitting_rate(encoder: &str, wanted: u32) -> u32 {
+    let rates = encoder_rates(encoder);
+    let enough = rates.iter().find(|rate| **rate >= wanted);
+    enough.or(rates.last()).copied().unwrap_or(wanted)
+}
+
+/// Sample-rate, channel, and volume flags from the advanced audio settings,
+/// for the encoder that `codec` names (`-c:a NAME …`).
+fn audio_tail(codec: &[OsString], opts: &Options) -> Vec<OsString> {
+    let encoder = codec.get(1).and_then(|name| name.to_str());
     let mut out = Vec::new();
-    if let Some(rate) = opts.audio.sample_rate {
+    // Shockwave Flash has one usual rate, which its flags already set.
+    if let Some(rate) = opts.audio.sample_rate
+        && !codec.iter().any(|flag| flag == "-ar")
+    {
+        let rate = fitting_rate(encoder.unwrap_or_default(), rate);
         out.extend(strings(&["-ar", &rate.to_string()]));
     }
     if let Some(n) = opts.audio.channels.count() {
@@ -460,7 +497,7 @@ fn audio_codec_for_video(format: VideoFormat, opts: &Options) -> Vec<OsString> {
         ]),
         _ => strings(&["-c:a", "aac", "-b:a", &br]),
     };
-    out.extend(audio_tail(opts));
+    out.extend(audio_tail(&out, opts));
     out
 }
 
@@ -516,7 +553,7 @@ fn audio_codec(format: AudioFormat, opts: &Options) -> Vec<OsString> {
             "12.2k",
         ]),
     };
-    out.extend(audio_tail(opts));
+    out.extend(audio_tail(&out, opts));
     out
 }
 
@@ -533,10 +570,15 @@ impl VideoGraph {
         format: VideoFormat,
         opts: &Options,
         edit: &Edit,
+        info: &MediaInfo,
         extra: &[String],
         watermark_input: Option<usize>,
     ) -> Self {
-        let mut chain: Vec<String> = edit.crop.map(crop_filter).into_iter().collect();
+        let mut chain: Vec<String> = Vec::new();
+        if !format.is_animation() {
+            chain.extend(even_filter(info));
+        }
+        chain.extend(edit.crop.map(crop_filter));
         chain.extend(edit.rotation.map(|r| r.video_filter().to_owned()));
         chain.extend(extra.iter().cloned());
         if let Some(subs) = &edit.subtitle {
@@ -600,10 +642,11 @@ fn video_encode(
     format: VideoFormat,
     opts: &Options,
     edit: &Edit,
+    info: &MediaInfo,
     extra: &[String],
     watermark_input: Option<usize>,
 ) -> Vec<OsString> {
-    let mut out = VideoGraph::new(format, opts, edit, extra, watermark_input).args();
+    let mut out = VideoGraph::new(format, opts, edit, info, extra, watermark_input).args();
     out.extend(video_codec(format, opts));
     out.extend(audio_codec_for_video(format, opts));
     if mp4_family(format) {
@@ -1071,7 +1114,7 @@ pub fn build(
                 args = args.flag("-vaapi_device", VAAPI_DEVICE);
             }
             Ok(args
-                .extend(video_encode(format, opts, edit, &[], wm))
+                .extend(video_encode(format, opts, edit, &input.info, &[], wm))
                 .output(output)
                 .expect(expected))
         }
@@ -1092,11 +1135,8 @@ pub fn build(
         Tool::Trim => trim(single(inputs)?, output, opts),
         Tool::RemoveAudio => {
             let input = with_video(single(inputs)?)?;
-            Ok(base()
-                .input(&input.path)
-                .flag("-map", "0")
-                .flag("-map", "-0:a")
-                .flag("-c", "copy")
+            Ok(copied_tracks(base().input(&input.path), input, output)
+                .flag("-map", "-0:a?")
                 .output(output)
                 .expect(input.info.duration_s))
         }
@@ -1143,13 +1183,15 @@ pub fn build(
         Tool::Speed => speed(single(inputs)?, output, opts),
         Tool::Normalize => {
             let input = with_audio(single(inputs)?)?;
-            // Video is copied; ffmpeg picks the container's default audio encoder.
-            Ok(base()
-                .input(&input.path)
-                .flag("-af", "loudnorm=I=-16:TP=-1.5:LRA=11")
-                .flag("-c:v", "copy")
-                .output(output)
-                .expect(input.info.duration_s))
+            // The filter works at 192 kHz: go back to the rate of the source.
+            let mut streams = input.info.streams.iter();
+            let rate = streams
+                .find_map(|s| s.sample_rate)
+                .unwrap_or(JOIN_SAMPLE_RATE);
+            // It hands over short sounds in one piece, too large for FLAC.
+            let filter =
+                format!("loudnorm=I=-16:TP=-1.5:LRA=11,aresample={rate},asetnsamples=4096:p=0");
+            Ok(with_audio_filter(input, output, filter))
         }
         Tool::Volume => {
             let input = with_audio(single(inputs)?)?;
@@ -1157,22 +1199,19 @@ pub fn build(
                 .audio
                 .volume_db
                 .clamp(-options::MAX_VOLUME_DB, options::MAX_VOLUME_DB);
-            Ok(base()
-                .input(&input.path)
-                .flag("-af", format!("volume={gain:.1}dB"))
-                .flag("-c:v", "copy")
-                .output(output)
-                .expect(input.info.duration_s))
+            Ok(with_audio_filter(
+                input,
+                output,
+                format!("volume={gain:.1}dB"),
+            ))
         }
         Tool::Repair => {
             let input = single(inputs)?;
-            Ok(base()
+            let args = base()
                 .flag("-fflags", "+genpts+discardcorrupt")
                 .flag("-err_detect", "ignore_err")
-                .input(&input.path)
-                .flag("-map", "0")
-                .flag("-c", "copy")
-                .switch("-ignore_unknown")
+                .input(&input.path);
+            Ok(copied_tracks(args, input, output)
                 .output(output)
                 .expect(input.info.duration_s))
         }
@@ -1190,7 +1229,14 @@ pub fn build(
                 .flag("-i", input_url(&input.path, Some(BLURAY_PROTOCOL)))
                 .flag("-map", "0:v:0")
                 .flag("-map", "0:a:0?")
-                .extend(video_encode(format, opts, &Edit::default(), &[], None))
+                .extend(video_encode(
+                    format,
+                    opts,
+                    &Edit::default(),
+                    &input.info,
+                    &[],
+                    None,
+                ))
                 .output(output)
                 .expect(input.info.duration_s))
         }
@@ -1205,6 +1251,7 @@ pub fn build(
                     same_format(&input.path),
                     opts,
                     &none,
+                    &input.info,
                     &[crop_filter(rect)],
                     None,
                 ))
@@ -1219,12 +1266,9 @@ pub fn build(
                 .as_ref()
                 .ok_or(PlanError::NoSubtitleFile)?;
             // Matroska stores SRT, ASS and WebVTT tracks as they are.
-            Ok(base()
-                .input(&input.path)
-                .input(subs)
-                .flag("-map", "0")
+            let args = base().input(&input.path).input(subs);
+            Ok(copied_tracks(args, input, output)
                 .flag("-map", "1:0")
-                .flag("-c", "copy")
                 .output(output)
                 .expect(input.info.duration_s))
         }
@@ -1242,6 +1286,35 @@ pub fn build(
         }
         _ => Err(PlanError::UnsupportedTool),
     }
+}
+
+/// Maps the tracks of `input` that a copy can keep. Cameras and phones add data
+/// tracks (a clock, movement) that no container takes from another one.
+fn copied_tracks(args: Args, input: &Input, output: &Path) -> Args {
+    let args = args.flag("-map", "0").flag("-map", "-0:d?");
+    let args = args.switch("-ignore_unknown").flag("-c", "copy");
+    if !output.extension().is_some_and(|ext| ext == "mkv") {
+        return args;
+    }
+    // Matroska has no place for the subtitles of MP4, so they become SRT.
+    let subtitles = input.info.streams.iter().filter(|s| s.kind == "subtitle");
+    subtitles
+        .enumerate()
+        .filter(|(_, stream)| stream.codec.as_deref() == Some("mov_text"))
+        .fold(args, |args, (n, _)| args.flag(&format!("-c:s:{n}"), "srt"))
+}
+
+/// Encodes the sound again through `filter`, with everything else copied.
+fn with_audio_filter(input: &Input, output: &Path, filter: String) -> Plan {
+    let mut args = base().input(&input.path).flag("-af", filter);
+    // Otherwise ffmpeg picks the container's usual encoder; for 3GP that is a
+    // telephone one that takes no other sound.
+    if same_format(output) == VideoFormat::ThreeGp {
+        args = args.flag("-c:a", "aac");
+    }
+    args.flag("-c:v", "copy")
+        .output(output)
+        .expect(input.info.duration_s)
 }
 
 fn shortest(inputs: &[Input]) -> Option<f64> {
@@ -1270,14 +1343,13 @@ fn trim(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanError>
     }
     args = args.input(&input.path);
     args = if opts.stream_copy {
-        args.flag("-map", "0")
-            .flag("-c", "copy")
-            .flag("-avoid_negative_ts", "make_zero")
+        copied_tracks(args, input, output).flag("-avoid_negative_ts", "make_zero")
     } else if input.info.has_video {
         args.extend(video_encode(
             same_format(&input.path),
             opts,
             &Edit::default(),
+            &input.info,
             &[],
             None,
         ))
@@ -1294,7 +1366,14 @@ fn with_video_filter(input: &Input, output: &Path, opts: &Options, filter: Strin
     let none = Edit::default();
     base()
         .input(&input.path)
-        .extend(video_encode(format, opts, &none, &[filter], None))
+        .extend(video_encode(
+            format,
+            opts,
+            &none,
+            &input.info,
+            &[filter],
+            None,
+        ))
         .output(output)
         .expect(input.info.duration_s)
 }
@@ -1307,8 +1386,10 @@ fn compress(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanEr
     let bps = target_video_bps(target, duration, input.info.has_audio)
         .ok_or(PlanError::TargetTooSmall)?;
     let mut args = base().input(&input.path);
-    if let Some(h) = opts.resolution.max_height() {
-        args = args.flag("-vf", scale_filter(h));
+    let mut filters: Vec<String> = even_filter(&input.info).into_iter().collect();
+    filters.extend(opts.resolution.max_height().map(scale_filter));
+    if !filters.is_empty() {
+        args = args.flag("-vf", filters.join(","));
     }
     let rate = |factor: f64| format!("{}", (bps * factor) as u64);
     Ok(args
@@ -1351,6 +1432,7 @@ fn speed(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanError
             same_format(&input.path),
             &no_gain,
             &Edit::default(),
+            &input.info,
             &[setpts],
             None,
         ));
@@ -1369,10 +1451,7 @@ fn split(input: &Input, output_dir: &Path, opts: &Options) -> Result<Plan, PlanE
     }
     .max(f64::from(options::MIN_SPLIT_SECS));
     let pattern = output_dir.join(format!("part_%03d.{}", copy_container_ext(&input.path)));
-    Ok(base()
-        .input(&input.path)
-        .flag("-map", "0")
-        .flag("-c", "copy")
+    Ok(copied_tracks(base().input(&input.path), input, &pattern)
         .flag("-f", "segment")
         .flag("-segment_time", format!("{segment:.3}"))
         .flag("-reset_timestamps", "1")
@@ -1507,7 +1586,7 @@ fn slideshow(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, Pl
 fn join_video(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, PlanError> {
     require_count(inputs, 2, false)?;
     inputs.iter().try_for_each(|i| with_video(i).map(drop))?;
-    let with_audio = inputs.iter().all(|i| i.info.has_audio);
+    let with_audio = inputs.iter().any(|i| i.info.has_audio);
     let first = &inputs[0].info;
     let (src_w, src_h) = match (first.width, first.height) {
         (Some(w), Some(h)) => (w, h),
@@ -1522,16 +1601,21 @@ fn join_video(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, P
 
     let mut graph = String::new();
     let mut pads = String::new();
-    for i in 0..inputs.len() {
+    for (i, input) in inputs.iter().enumerate() {
         graph.push_str(&format!(
             "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={JOIN_FPS},format=yuv420p[v{i}];"
         ));
         pads.push_str(&format!("[v{i}]"));
         if with_audio {
-            graph.push_str(&format!(
-                "[{i}:a:0]aresample={JOIN_SAMPLE_RATE},aformat=channel_layouts=stereo[a{i}];"
-            ));
+            // A clip without sound is silent for as long as it lasts.
+            let sound = if input.info.has_audio {
+                format!("[{i}:a:0]aresample={JOIN_SAMPLE_RATE},aformat=channel_layouts=stereo")
+            } else {
+                let secs = input.info.duration_s.ok_or(PlanError::UnknownDuration)?;
+                format!("anullsrc=r={JOIN_SAMPLE_RATE}:cl=stereo,atrim=duration={secs:.6}")
+            };
+            graph.push_str(&format!("{sound}[a{i}];"));
             pads.push_str(&format!("[a{i}]"));
         }
     }
@@ -1643,7 +1727,9 @@ fn video_mix(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, Pl
             )
         }
         MixLayout::PictureInPicture => {
-            "[1:v]scale=trunc(iw/8)*2:-2[s];[0:v][s]overlay=W-w-16:H-h-16:shortest=1[v]".to_owned()
+            format!(
+                "[1:v]scale=trunc(iw/8)*2:-2[s];[0:v]{EVEN_SIZE}[m];[m][s]overlay=W-w-16:H-h-16:shortest=1[v]"
+            )
         }
     };
     let format = VideoFormat::Mp4;
@@ -1699,6 +1785,7 @@ fn to_device(
         VideoFormat::Mp4,
         &boxed,
         edit,
+        &input.info,
         &[fit_filter(profile.max_width, profile.max_height)],
         wm,
     )
@@ -1755,7 +1842,14 @@ fn dvd(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanError> 
         .flag("-i", input_url(&dvd_root(&input.path), Some(DVD_DEMUXER)))
         .flag("-map", "0:v:0")
         .flag("-map", "0:a:0?")
-        .extend(video_encode(format, opts, &Edit::default(), &[], None))
+        .extend(video_encode(
+            format,
+            opts,
+            &Edit::default(),
+            &input.info,
+            &[],
+            None,
+        ))
         .output(output)
         .expect(input.info.duration_s))
 }
@@ -2427,12 +2521,19 @@ mod tests {
     }
 
     #[test]
-    fn join_video_without_audio_everywhere_drops_audio() {
+    fn join_video_fills_silent_clips_with_silence() {
         let inputs = [
             input("a.mp4", media(true, false, 3.0)),
             input("b.mp4", media(true, true, 4.0)),
         ];
         let cmd = plan(Tool::JoinVideo, &inputs, &Options::default());
+        assert!(cmd.contains("anullsrc=r=48000:cl=stereo,atrim=duration=3.000000[a0]"));
+        assert!(cmd.contains("concat=n=2:v=1:a=1[v][a]"));
+        let silent = [
+            input("a.mp4", media(true, false, 3.0)),
+            input("b.mp4", media(true, false, 4.0)),
+        ];
+        let cmd = plan(Tool::JoinVideo, &silent, &Options::default());
         assert!(cmd.contains("concat=n=2:v=1:a=0[v]") && cmd.contains("-an"));
     }
 
@@ -2590,7 +2691,10 @@ mod tests {
             Err(PlanError::NoSubtitleFile)
         );
         opts.edit.subtitle = Some(PathBuf::from("/s.srt"));
-        assert!(plan(Tool::AddSubtitles, &inputs, &opts).contains("-map 0 -map 1:0 -c copy"));
+        assert!(
+            plan(Tool::AddSubtitles, &inputs, &opts)
+                .contains("-map 0 -map -0:d? -ignore_unknown -c copy -map 1:0")
+        );
         assert_eq!(
             build(Tool::ExtractSubtitles, &inputs, Path::new("/o"), &opts),
             Err(PlanError::NoSubtitleStream)

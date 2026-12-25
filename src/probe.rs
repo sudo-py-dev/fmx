@@ -7,6 +7,7 @@ pub struct MediaInfo {
     pub duration_s: Option<f64>,
     pub has_video: bool,
     pub has_audio: bool,
+    /// Size of the picture as shown: the stored one, turned as the file asks.
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// `(start, end)` seconds of each chapter; audio-CD tracks appear as chapters.
@@ -206,6 +207,9 @@ pub fn parse_ffprobe_json(text: &str) -> Option<MediaInfo> {
                     info.has_video = true;
                     info.width = json_u32(stream.get("width"));
                     info.height = json_u32(stream.get("height"));
+                    if is_on_its_side(json_rotation(stream)) {
+                        std::mem::swap(&mut info.width, &mut info.height);
+                    }
                     info.fps = json_rate(stream.get("avg_frame_rate"))
                         .or_else(|| json_rate(stream.get("r_frame_rate")));
                 }
@@ -225,6 +229,17 @@ pub fn parse_ffprobe_json(text: &str) -> Option<MediaInfo> {
         }
     }
     Some(info)
+}
+
+/// The turn, in degrees, that a phone asks players to give its video.
+fn json_rotation(stream: &serde_json::Value) -> Option<f64> {
+    let sides = stream.get("side_data_list")?.as_array()?;
+    sides.iter().find_map(|side| side.get("rotation")?.as_f64())
+}
+
+/// Whether a turn makes the stored width the shown height.
+fn is_on_its_side(degrees: Option<f64>) -> bool {
+    degrees.is_some_and(|degrees| (degrees.abs() % 180.0 - 90.0).abs() < 45.0)
 }
 
 fn json_duration(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -261,6 +276,8 @@ fn json_rate(value: Option<&serde_json::Value>) -> Option<f64> {
 /// Parses ffmpeg's banner output (stderr of `ffmpeg -i <file>`).
 pub fn parse_ffmpeg_info(stderr: &str) -> MediaInfo {
     let mut info = MediaInfo::default();
+    // Whether the lines now describe the video that decides the frame size.
+    let mut in_video = false;
     for line in stderr.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix("Input #0, ") {
             info.format = rest
@@ -272,7 +289,17 @@ pub fn parse_ffmpeg_info(stderr: &str) -> MediaInfo {
             }
             info.bitrate_bps = bitrate_from_banner(rest);
         } else if line.starts_with("Stream #") {
+            let had_video = info.has_video;
             parse_stream_line(line, &mut info);
+            in_video = info.has_video && !had_video;
+        } else if let Some((_, turn)) = line.split_once("rotation of ")
+            && in_video
+        {
+            let degrees = turn.split(' ').next().and_then(|n| n.parse().ok());
+            if is_on_its_side(degrees) {
+                std::mem::swap(&mut info.width, &mut info.height);
+            }
+            in_video = false;
         } else if line.starts_with("Chapter #") {
             info.chapters.extend(parse_chapter(line));
         }
@@ -409,6 +436,17 @@ At least one output file must be specified";
         assert_eq!((info.width, info.height), (Some(1920), Some(1080)));
         assert_eq!(info.fps, Some(30.0));
         assert!(!info.has_subtitles);
+    }
+
+    #[test]
+    fn turned_phone_videos_have_the_size_that_is_shown() {
+        for (degrees, size) in [("-90.00", (1080, 1920)), ("180.00", (1920, 1080))] {
+            let turned = format!(
+                "    Side data:\n      displaymatrix: rotation of {degrees} degrees\n  Stream #0:1"
+            );
+            let info = parse_ffmpeg_info(&SAMPLE.replacen("  Stream #0:1", &turned, 1));
+            assert_eq!((info.width, info.height), (Some(size.0), Some(size.1)));
+        }
     }
 
     #[test]
