@@ -101,7 +101,9 @@ impl JobError {
     pub fn is_cancelled(&self) -> bool {
         matches!(
             self,
-            Self::Run(RunError::Cancelled) | Self::Cso(CsoError::Cancelled)
+            Self::Run(RunError::Cancelled)
+                | Self::Cso(CsoError::Cancelled)
+                | Self::Image(ImageError::Cancelled)
         )
     }
 }

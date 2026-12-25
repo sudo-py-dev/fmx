@@ -534,21 +534,24 @@ fn run_tool(
     let opts = &spec.options;
     let out = spec.output.as_path();
     let ffmpeg_path = toolbox.get(External::Ffmpeg);
+    let bench = imaging::Bench {
+        ffmpeg: ffmpeg_path,
+        cancel,
+    };
     let run = |external, args: &[OsString]| run_plain(need(toolbox, external)?, args, cancel);
     match spec.tool {
         Tool::ToImage(format) => {
-            imaging::convert(first_input(spec)?, out, format, opts, ffmpeg_path)
-                .map_err(JobError::Image)
+            imaging::convert(first_input(spec)?, out, format, opts, bench).map_err(JobError::Image)
         }
         Tool::RemoveImageMetadata => {
-            imaging::remove_metadata(first_input(spec)?, out).map_err(JobError::Image)
+            imaging::remove_metadata(first_input(spec)?, out, cancel).map_err(JobError::Image)
         }
         Tool::JoinImages => imaging::join(
             &spec.inputs,
             out,
             opts.join_layout,
             opts,
-            ffmpeg_path,
+            bench,
             on_progress,
         )
         .map_err(JobError::Image),
@@ -557,10 +560,8 @@ fn run_tool(
         }
         Tool::PdfToExcel => pdf_to_excel(spec, toolbox, cancel),
         Tool::ToAudio(AudioFormat::Ape) => to_ape(spec, toolbox, cancel, on_progress),
-        Tool::ImagesToPdf => {
-            imaging::images_to_pdf(&spec.inputs, out, opts, ffmpeg_path, on_progress)
-                .map_err(JobError::Image)
-        }
+        Tool::ImagesToPdf => imaging::images_to_pdf(&spec.inputs, out, opts, bench, on_progress)
+            .map_err(JobError::Image),
         Tool::IsoToCso => {
             cso::compress(first_input(spec)?, out, opts.cso_level, cancel, on_progress)
                 .map_err(JobError::Cso)
@@ -1545,7 +1546,7 @@ mod e2e {
             let original = std::fs::read(&source).unwrap();
             let output = dir.path().join("clean.png");
             assert!(
-                imaging::remove_metadata(&source, &output).is_err(),
+                imaging::remove_metadata(&source, &output, &AtomicBool::new(false)).is_err(),
                 "{ext}: animation must not be flattened"
             );
             assert!(!output.exists());

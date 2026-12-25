@@ -33,6 +33,8 @@ mod pdfgen;
 mod pdftext;
 mod pdfwrite;
 mod picker;
+#[cfg(test)]
+mod picture_tests;
 mod plan;
 mod preview;
 mod probe;

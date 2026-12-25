@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::pnm::{PnmEncoder, PnmSubtype, SampleEncoding};
@@ -26,6 +27,7 @@ pub enum ImageError {
     Codec(image::ImageError),
     /// The format is written through ffmpeg, which failed or is missing.
     Encode(String),
+    Cancelled,
 }
 
 impl fmt::Display for ImageError {
@@ -34,6 +36,7 @@ impl fmt::Display for ImageError {
             Self::Io(e) => f.write_str(&trf("error.io", &[("error", e)])),
             Self::Codec(e) => f.write_str(&trf("error.image", &[("error", e)])),
             Self::Encode(message) => f.write_str(message),
+            Self::Cancelled => f.write_str(crate::i18n::tr("status.cancelled")),
         }
     }
 }
@@ -52,6 +55,24 @@ impl From<image::ImageError> for ImageError {
     }
 }
 
+/// What a picture job works with: ffmpeg, if there is one, and its Stop button.
+#[derive(Clone, Copy)]
+pub struct Bench<'a> {
+    pub ffmpeg: Option<&'a Path>,
+    pub cancel: &'a AtomicBool,
+}
+
+impl Bench<'_> {
+    /// Ends the job if the person pressed Stop.
+    fn check(&self) -> Result<(), ImageError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            Err(ImageError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Cap on a frame decoded through ffmpeg (formats the image crate lacks, e.g. HEIC).
 const MAX_FFMPEG_DECODE_BYTES: u64 = 512 << 20;
 
@@ -59,11 +80,44 @@ fn open(path: &Path, ffmpeg: Option<&Path>) -> Result<DynamicImage, ImageError> 
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(limits);
-    match (reader.decode(), ffmpeg) {
-        (Err(image::ImageError::Unsupported(_)), Some(ffmpeg)) => decode_with_ffmpeg(ffmpeg, path),
-        (result, _) => Ok(result?),
+    reader.limits(limits.clone());
+    // Phones store photos as the sensor saw them, with a note how to turn them.
+    let decoded = match reader.into_decoder() {
+        Ok(decoder) => decode_upright(decoder, limits),
+        Err(e) => Err(e.into()),
+    };
+    match (decoded, ffmpeg) {
+        (Err(ImageError::Codec(image::ImageError::Unsupported(_))), Some(ffmpeg)) => {
+            decode_with_ffmpeg(ffmpeg, path)
+        }
+        (result, _) => result,
     }
+}
+
+/// Decodes a picture and turns it the way it is meant to be seen.
+fn decode_upright(
+    mut decoder: impl image::ImageDecoder,
+    mut limits: image::Limits,
+) -> Result<DynamicImage, ImageError> {
+    use image::metadata::Orientation;
+    let orientation = decoder.orientation()?;
+    let output_bytes = decoder.total_bytes();
+    // Match ImageReader::decode: output and decoder buffers share one budget.
+    limits.reserve(output_bytes)?;
+    // Quarter turns allocate a second pixel buffer; the other transforms are in place.
+    if matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    ) {
+        limits.reserve(output_bytes)?;
+    }
+    decoder.set_limits(limits)?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 /// Lets ffmpeg decode the first frame to PNG in memory.
@@ -234,8 +288,9 @@ pub fn convert(
     output: &Path,
     format: ImageFormat,
     opts: &Options,
-    ffmpeg: Option<&Path>,
+    bench: Bench<'_>,
 ) -> Result<(), ImageError> {
+    bench.check()?;
     let hard_cap = (format == ImageFormat::Ico).then_some(ICO_MAX_SIDE);
     // A format preset replaces the shared size limit with its own width limit.
     let (max_side, max_width) = match opts.image_presets.get(&format) {
@@ -243,11 +298,17 @@ pub fn convert(
         None => (opts.image_max_side, None),
     };
     let img = watermark(
-        transform_sized(open(input, ffmpeg)?, opts, max_side, max_width, hard_cap),
+        transform_sized(
+            open(input, bench.ffmpeg)?,
+            opts,
+            max_side,
+            max_width,
+            hard_cap,
+        ),
         opts,
-        ffmpeg,
+        bench.ffmpeg,
     )?;
-    write_image(&img, output, format, opts, ffmpeg)
+    write_image(&img, output, format, opts, bench)
 }
 
 /// Encodes `img` to `output` atomically, natively or through ffmpeg.
@@ -256,12 +317,13 @@ fn write_image(
     output: &Path,
     format: ImageFormat,
     opts: &Options,
-    ffmpeg: Option<&Path>,
+    bench: Bench<'_>,
 ) -> Result<(), ImageError> {
+    bench.check()?;
     let dir = output.parent().unwrap_or(Path::new("."));
     // The native WebP encoder is lossless only, which makes photos several
     // times larger than the JPEG they came from; libwebp encodes them lossy.
-    if format == ImageFormat::Webp && ffmpeg.is_some() {
+    if format == ImageFormat::Webp && bench.ffmpeg.is_some() {
         let flags = [
             "-c:v",
             "libwebp",
@@ -270,12 +332,12 @@ fn write_image(
             "-compression_level",
             "6",
         ];
-        return encode_with_ffmpeg(img, output, format, &flags, ffmpeg);
+        return encode_with_ffmpeg(img, output, format, &flags, bench);
     }
     let Some(codec) = format.codec() else {
         let flags = ffmpeg_flags(opts, format);
         let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-        return encode_with_ffmpeg(img, output, format, &flags, ffmpeg);
+        return encode_with_ffmpeg(img, output, format, &flags, bench);
     };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     {
@@ -336,9 +398,9 @@ fn encode_with_ffmpeg(
     output: &Path,
     format: ImageFormat,
     flags: &[&str],
-    ffmpeg: Option<&Path>,
+    bench: Bench<'_>,
 ) -> Result<(), ImageError> {
-    let ffmpeg = ffmpeg.ok_or_else(|| {
+    let ffmpeg = bench.ffmpeg.ok_or_else(|| {
         ImageError::Encode(crate::i18n::trf(
             "error.missing_program",
             &[("program", &"ffmpeg")],
@@ -359,15 +421,17 @@ fn encode_with_ffmpeg(
     args.extend(flags.iter().map(Into::into));
     args.extend(["-frames:v".into(), "1".into(), "-update".into(), "1".into()]);
     args.push(crate::plan::input_url(encoded.path(), None));
-    let never = std::sync::atomic::AtomicBool::new(false);
     crate::process::run(
         ffmpeg,
         &args,
         crate::process::StopMode::Kill,
-        &never,
+        bench.cancel,
         |_| {},
     )
-    .map_err(|e| ImageError::Encode(e.to_string()))?;
+    .map_err(|e| match e {
+        crate::process::RunError::Cancelled => ImageError::Cancelled,
+        e => ImageError::Encode(e.to_string()),
+    })?;
     encoded
         .persist(output)
         .map_err(|e| ImageError::Io(e.error))?;
@@ -435,14 +499,16 @@ pub fn join(
     output: &Path,
     layout: JoinLayout,
     opts: &Options,
-    ffmpeg: Option<&Path>,
+    bench: Bench<'_>,
     mut on_progress: impl FnMut(f32),
 ) -> Result<(), ImageError> {
     let mut pictures = Vec::with_capacity(inputs.len());
     for (i, path) in inputs.iter().enumerate() {
-        pictures.push(transform(open(path.as_ref(), ffmpeg)?, opts, None));
+        bench.check()?;
+        pictures.push(transform(open(path.as_ref(), bench.ffmpeg)?, opts, None));
         on_progress((i + 1) as f32 / (inputs.len() + 1) as f32);
     }
+    bench.check()?;
     let canvas = if matches!(layout, JoinLayout::Vertical | JoinLayout::Horizontal) {
         stitch(&pictures, layout)
     } else {
@@ -457,8 +523,8 @@ pub fn join(
             .collect();
         collage_filtered(&pictures, layout, opts, FilterType::Lanczos3, &edits)
     };
-    let img = watermark(DynamicImage::ImageRgba8(canvas), opts, ffmpeg)?;
-    write_image(&img, output, ImageFormat::Png, opts, ffmpeg)
+    let img = watermark(DynamicImage::ImageRgba8(canvas), opts, bench.ffmpeg)?;
+    write_image(&img, output, ImageFormat::Png, opts, bench)
 }
 
 /// Decode off the UI thread and retain a bounded source for interactive edits.
@@ -671,66 +737,44 @@ fn collage_filtered(
     canvas
 }
 
-/// Largest side length the stitched image may reach.
-const MAX_STITCH_SIDE: u32 = 32_768;
+/// Longest strip that picture viewers still open.
+const MAX_STITCH_SIDE: u32 = 65_535;
+/// Most pixels a strip may have; each takes four bytes of memory.
+const MAX_STITCH_PIXELS: f64 = (1u32 << 28) as f64;
 
+/// Joins pictures into a strip, each as wide (or as high) as the smallest one.
+/// A strip that would be too long is made smaller, never cut.
 fn stitch(pictures: &[DynamicImage], layout: JoinLayout) -> image::RgbaImage {
-    // Match the smallest width (vertical) or height (horizontal) so nothing is upscaled.
-    let across = |p: &DynamicImage| {
-        if layout == JoinLayout::Vertical {
-            p.width()
-        } else {
-            p.height()
-        }
-    };
-    let target = pictures.iter().map(across).min().unwrap_or(1).max(1);
-    let scaled: Vec<image::RgbaImage> = pictures
+    let vertical = layout == JoinLayout::Vertical;
+    // Sizes as (across the strip, along it).
+    let turn = |(a, b): (u32, u32)| if vertical { (a, b) } else { (b, a) };
+    let sizes: Vec<(u32, u32)> = pictures
         .iter()
-        .map(|p| {
-            let (w, h) = (p.width().max(1), p.height().max(1));
-            let (nw, nh) = match layout {
-                JoinLayout::Vertical => (
-                    target,
-                    (u64::from(h) * u64::from(target) / u64::from(w)).max(1) as u32,
-                ),
-                _ => (
-                    (u64::from(w) * u64::from(target) / u64::from(h)).max(1) as u32,
-                    target,
-                ),
-            };
-            p.resize_exact(nw, nh, FilterType::Lanczos3).to_rgba8()
-        })
+        .map(|p| turn((p.width().max(1), p.height().max(1))))
         .collect();
-    let along: u32 = scaled
+    let across = sizes.iter().map(|size| size.0).min().unwrap_or(1);
+    let along: f64 = sizes
         .iter()
-        .map(|p| {
-            if layout == JoinLayout::Vertical {
-                p.height()
-            } else {
-                p.width()
-            }
-        })
-        .fold(0u32, u32::saturating_add)
-        .min(MAX_STITCH_SIDE);
-    let (cw, ch) = if layout == JoinLayout::Vertical {
-        (target, along)
-    } else {
-        (along, target)
-    };
-    let mut canvas = image::RgbaImage::new(cw, ch);
+        .map(|(a, b)| f64::from(*b) * f64::from(across) / f64::from(*a))
+        .sum();
+    let shrink = (f64::from(MAX_STITCH_SIDE) / along)
+        .min((MAX_STITCH_PIXELS / (along * f64::from(across))).sqrt())
+        .min(1.0);
+    let across = ((f64::from(across) * shrink) as u32).max(1);
+    let lengths: Vec<u32> = sizes
+        .iter()
+        .map(|(a, b)| (u64::from(*b) * u64::from(across) / u64::from(*a)).max(1) as u32)
+        .collect();
+    let total = lengths.iter().copied().fold(0, u32::saturating_add);
+    let (width, height) = turn((across, total.max(1)));
+    let mut canvas = image::RgbaImage::new(width, height);
     let mut offset = 0i64;
-    for p in &scaled {
-        let (x, y) = if layout == JoinLayout::Vertical {
-            (0, offset)
-        } else {
-            (offset, 0)
-        };
-        image::imageops::overlay(&mut canvas, p, x, y);
-        offset += i64::from(if layout == JoinLayout::Vertical {
-            p.height()
-        } else {
-            p.width()
-        });
+    for (picture, length) in pictures.iter().zip(lengths) {
+        let (w, h) = turn((across, length));
+        let scaled = picture.resize_exact(w, h, FilterType::Lanczos3).to_rgba8();
+        let (x, y) = if vertical { (0, offset) } else { (offset, 0) };
+        image::imageops::overlay(&mut canvas, &scaled, x, y);
+        offset += i64::from(length);
     }
     canvas
 }
@@ -747,15 +791,16 @@ pub fn images_to_pdf(
     inputs: &[impl AsRef<Path>],
     output: &Path,
     opts: &Options,
-    ffmpeg: Option<&Path>,
+    bench: Bench<'_>,
     mut on_progress: impl FnMut(f32),
 ) -> Result<(), ImageError> {
     let mut pages = Vec::with_capacity(inputs.len());
     for (i, path) in inputs.iter().enumerate() {
+        bench.check()?;
         let img = watermark(
-            transform(open(path.as_ref(), ffmpeg)?, opts, None),
+            transform(open(path.as_ref(), bench.ffmpeg)?, opts, None),
             opts,
-            ffmpeg,
+            bench.ffmpeg,
         )?;
         let mut jpeg = Vec::new();
         encode_jpeg(&img, jpeg_quality(opts), &mut jpeg)?;
@@ -866,6 +911,15 @@ fn write_pdf(pages: &[Page], out: impl Write) -> std::io::Result<()> {
     out.put(xref.as_bytes())
 }
 
+/// For tests that never press Stop.
+#[cfg(test)]
+static NEVER: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+const NO_FFMPEG: Bench<'static> = Bench {
+    ffmpeg: None,
+    cancel: &NEVER,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,7 +986,7 @@ mod tests {
                 &output,
                 opts.join_layout,
                 &opts,
-                None,
+                NO_FFMPEG,
                 |_| {},
             )
             .unwrap();
@@ -1002,7 +1056,7 @@ mod tests {
         let paths = [other, source];
         let preview = collage_preview(&[&photos[0], &photos[1]], &paths, &opts, None).unwrap();
         let output = dir.path().join("export.png");
-        join(&paths, &output, opts.join_layout, &opts, None, |_| {}).unwrap();
+        join(&paths, &output, opts.join_layout, &opts, NO_FFMPEG, |_| {}).unwrap();
         let export = image::open(output).unwrap().to_rgba8();
         for (x, y) in [(160, 100), (400, 100), (400, 540)] {
             assert_eq!(preview.get_pixel(x, y), export.get_pixel(x * 2, y * 2));
@@ -1043,7 +1097,15 @@ mod tests {
         assert_eq!(preview.dimensions(), (640, 640));
         assert_eq!(preview.get_pixel(260, 320), &Rgba([0, 0, 255, 255]));
         let output = dir.path().join("collage.png");
-        join(&[source], &output, opts.join_layout, &opts, None, |_| {}).unwrap();
+        join(
+            &[source],
+            &output,
+            opts.join_layout,
+            &opts,
+            NO_FFMPEG,
+            |_| {},
+        )
+        .unwrap();
         let exported = image::open(output).unwrap().to_rgba8();
         assert_eq!(exported.dimensions(), (1024, 1024));
         assert_eq!(exported.get_pixel(416, 512), preview.get_pixel(260, 320));
@@ -1126,7 +1188,7 @@ mod tests {
             (ImageFormat::Pam, b"P7"),
         ] {
             let out = dir.path().join(format!("out.{}", format.ext()));
-            convert(&src, &out, format, &Options::default(), None).unwrap();
+            convert(&src, &out, format, &Options::default(), NO_FFMPEG).unwrap();
             assert!(std::fs::read(&out).unwrap().starts_with(magic));
             let decoded = image::open(&out).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (4, 3));
@@ -1144,7 +1206,7 @@ mod tests {
         let src = sample(dir.path(), "in.png", 40, 30);
         for format in ImageFormat::ALL.into_iter().filter(|f| f.codec().is_some()) {
             let out = dir.path().join(format!("out.{}", format.ext()));
-            convert(&src, &out, format, &Options::default(), None)
+            convert(&src, &out, format, &Options::default(), NO_FFMPEG)
                 .unwrap_or_else(|e| panic!("{format:?}: {e}"));
             let decoded = image::open(&out).unwrap_or_else(|e| panic!("{format:?} reopen: {e}"));
             assert_eq!((decoded.width(), decoded.height()), (40, 30), "{format:?}");
@@ -1193,12 +1255,12 @@ mod tests {
             },
         );
         let jpg = dir.path().join("out.jpg");
-        convert(&input, &jpg, ImageFormat::Jpeg, &opts, None).unwrap();
+        convert(&input, &jpg, ImageFormat::Jpeg, &opts, NO_FFMPEG).unwrap();
         assert_eq!(image::image_dimensions(&jpg).unwrap(), (2400, 1200));
         assert_eq!(preset_quality(&opts, ImageFormat::Jpeg), Some(95));
         // Formats without a preset keep the shared limit.
         let png = dir.path().join("out.png");
-        convert(&input, &png, ImageFormat::Png, &opts, None).unwrap();
+        convert(&input, &png, ImageFormat::Png, &opts, NO_FFMPEG).unwrap();
         assert_eq!(image::image_dimensions(&png).unwrap(), (800, 400));
     }
 
@@ -1241,6 +1303,22 @@ mod tests {
         assert_eq!((v.width(), v.height()), (100, 100));
         let h = stitch(&[a, b], JoinLayout::Horizontal);
         assert_eq!((h.width(), h.height()), (200, 50));
+    }
+
+    #[test]
+    fn a_very_long_strip_shows_every_picture() {
+        let plain = |height, color| {
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(20, height, image::Rgb(color)))
+        };
+        let mut pictures = vec![plain(20_000, [200, 0, 0]); 4];
+        pictures.push(plain(200, [0, 0, 200]));
+        let strip = stitch(&pictures, JoinLayout::Vertical);
+        assert!(strip.height() <= MAX_STITCH_SIDE, "{}", strip.height());
+        // The last picture is still there, and no shape is stretched.
+        let last = strip.get_pixel(strip.width() / 2, strip.height() - 10);
+        assert!(last[2] > 150 && last[0] < 50, "{last:?}");
+        let shape = f64::from(strip.height()) / f64::from(strip.width());
+        assert!((shape / (80_200.0 / 20.0) - 1.0).abs() < 0.1, "{shape}");
     }
 
     #[test]
@@ -1291,7 +1369,7 @@ mod tests {
         let b = sample(dir.path(), "b.png", 10, 40);
         let out = dir.path().join("out.pdf");
         let mut last = 0.0;
-        images_to_pdf(&[a, b], &out, &Options::default(), None, |p| last = p).expect("pdf");
+        images_to_pdf(&[a, b], &out, &Options::default(), NO_FFMPEG, |p| last = p).expect("pdf");
         assert_eq!(last, 1.0);
 
         let bytes = std::fs::read(&out).expect("read pdf");
@@ -1350,7 +1428,7 @@ mod security_tests {
 /// Create a PNG from decoded pixels only: no EXIF/GPS, XMP, comments or source
 /// profiles are passed to the encoder. Apply EXIF orientation before discarding it.
 /// Only still JPEG, PNG, WebP and BMP files are accepted; no external fallback.
-pub fn remove_metadata(input: &Path, output: &Path) -> Result<(), ImageError> {
+pub fn remove_metadata(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<(), ImageError> {
     use std::io::BufReader;
     let unsupported = || ImageError::Encode(crate::i18n::tr("photo.static_only").into());
     let metadata = std::fs::metadata(input)?;
@@ -1384,33 +1462,12 @@ pub fn remove_metadata(input: &Path, output: &Path) -> Result<(), ImageError> {
         _ => return Err(unsupported()),
     }
     reader.limits(limits.clone());
-    let image = decode_metadata_image(reader.into_decoder()?, limits)?;
-    write_image(&image, output, ImageFormat::Png, &Options::default(), None)
-}
-
-fn decode_metadata_image(
-    mut decoder: impl image::ImageDecoder,
-    mut limits: image::Limits,
-) -> Result<DynamicImage, ImageError> {
-    use image::metadata::Orientation;
-    let orientation = decoder.orientation()?;
-    let output_bytes = decoder.total_bytes();
-    // Match ImageReader::decode: output and decoder buffers share one budget.
-    limits.reserve(output_bytes)?;
-    // Quarter turns allocate a second pixel buffer; the other transforms are in place.
-    if matches!(
-        orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    ) {
-        limits.reserve(output_bytes)?;
-    }
-    decoder.set_limits(limits)?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+    let image = decode_upright(reader.into_decoder()?, limits)?;
+    let bench = Bench {
+        ffmpeg: None,
+        cancel,
+    };
+    write_image(&image, output, ImageFormat::Png, &Options::default(), bench)
 }
 
 #[cfg(test)]
@@ -1489,10 +1546,10 @@ mod privacy_tests {
             assert!(decoder.exif_metadata().unwrap().is_some());
             let orientation = decoder.orientation().unwrap();
             assert_eq!(orientation, image::metadata::Orientation::Rotate90);
-            let mut expected = open(&source, None).unwrap();
+            let mut expected = image::open(&source).unwrap();
             expected.apply_orientation(orientation);
             let output = dir.path().join(format!("clean-{}.png", format.ext()));
-            remove_metadata(&source, &output).unwrap();
+            remove_metadata(&source, &output, &NEVER).unwrap();
             assert_eq!(image::open(&output).unwrap().to_rgb8(), expected.to_rgb8());
             assert_eq!(std::fs::read(&source).unwrap(), original);
             let mut clean = ImageReader::open(&output)
@@ -1535,7 +1592,7 @@ mod privacy_tests {
                     ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png)
                         .into_decoder()
                         .unwrap();
-                let result = decode_metadata_image(decoder, limits);
+                let result = decode_upright(decoder, limits);
                 let required = output_bytes * if exif_orientation >= 5 { 2 } else { 1 };
                 if budget < required {
                     assert!(matches!(
@@ -1563,11 +1620,11 @@ mod privacy_tests {
         let source = dir.path().join("source.gif");
         image::RgbImage::new(1, 1).save(&source).unwrap();
         let output = dir.path().join("clean.png");
-        assert!(remove_metadata(&source, &output).is_err());
+        assert!(remove_metadata(&source, &output, &NEVER).is_err());
         assert!(!output.exists());
         let source = dir.path().join("wide.png");
         image::RgbImage::new(16_385, 1).save(&source).unwrap();
-        assert!(remove_metadata(&source, &output).is_err());
+        assert!(remove_metadata(&source, &output, &NEVER).is_err());
         assert!(!output.exists());
     }
 
@@ -1591,7 +1648,10 @@ mod privacy_tests {
             &lossy,
             ImageFormat::Webp,
             &Options::default(),
-            Some(&ffmpeg),
+            Bench {
+                ffmpeg: Some(&ffmpeg),
+                cancel: &NEVER,
+            },
         )
         .unwrap();
         write_image(
@@ -1599,7 +1659,7 @@ mod privacy_tests {
             &lossless,
             ImageFormat::Webp,
             &Options::default(),
-            None,
+            NO_FFMPEG,
         )
         .unwrap();
         let size = |path: &Path| std::fs::metadata(path).unwrap().len();
