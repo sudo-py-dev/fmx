@@ -25,11 +25,6 @@ pub fn prepare(cmd: &mut Command, bytes: usize) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-pub fn attach(_: &Child, _: usize) -> io::Result<()> {
-    Ok(())
-}
-
 /// Gives the program a process group of its own, for [`kill_tree`].
 #[cfg(unix)]
 pub fn prepare_tree(cmd: &mut Command) {
@@ -42,7 +37,7 @@ pub fn prepare_tree(cmd: &mut Command) {
 pub struct Group;
 
 #[cfg(unix)]
-pub fn attach_tree(_: &Child) -> io::Result<Group> {
+pub fn attach_tree(_: &Child, _: Option<usize>) -> io::Result<Group> {
     Ok(Group)
 }
 
@@ -61,7 +56,7 @@ pub fn kill_tree(child: &Child) {
 }
 
 #[cfg(windows)]
-pub use windows::{attach, attach_tree, prepare, prepare_tree};
+pub use windows::{Group, attach_tree, prepare, prepare_tree};
 
 /// Closing the job from [`attach_tree`] stops everything in it.
 #[cfg(windows)]
@@ -89,8 +84,10 @@ mod windows {
         },
     };
 
-    pub struct Budget(HANDLE);
-    impl Drop for Budget {
+    pub struct Group(HANDLE);
+    // SAFETY: a job handle may be used and closed from any thread.
+    unsafe impl Send for Group {}
+    impl Drop for Group {
         fn drop(&mut self) {
             // SAFETY: this handle is owned here and closed exactly once.
             unsafe {
@@ -99,8 +96,8 @@ mod windows {
         }
     }
 
-    pub fn prepare(cmd: &mut Command, _: usize) -> io::Result<()> {
-        prepare_tree(cmd);
+    /// Nothing to do before the start: [`attach_tree`] sets the limit.
+    pub fn prepare(_: &mut Command, _: usize) -> io::Result<()> {
         Ok(())
     }
 
@@ -108,15 +105,7 @@ mod windows {
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
 
-    pub fn attach(child: &Child, bytes: usize) -> io::Result<Budget> {
-        start_in_job(child, Some(bytes))
-    }
-
-    pub fn attach_tree(child: &Child) -> io::Result<Budget> {
-        start_in_job(child, None)
-    }
-
-    fn start_in_job(child: &Child, memory: Option<usize>) -> io::Result<Budget> {
+    pub fn attach_tree(child: &Child, memory: Option<usize>) -> io::Result<Group> {
         // SAFETY: all pointers refer to live, correctly sized structures. The
         // child is suspended, so it cannot allocate/decode before assignment.
         unsafe {
@@ -124,7 +113,7 @@ mod windows {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let job = Budget(handle);
+            let job = Group(handle);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if let Some(bytes) = memory {
@@ -145,7 +134,7 @@ mod windows {
             if snapshot == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
-            let snapshot = Budget(snapshot);
+            let snapshot = Group(snapshot);
             let mut entry: THREADENTRY32 = std::mem::zeroed();
             entry.dwSize = std::mem::size_of_val(&entry) as u32;
             let mut found = Thread32First(snapshot.0, &mut entry);
@@ -155,7 +144,7 @@ mod windows {
                     if thread.is_null() {
                         return Err(io::Error::last_os_error());
                     }
-                    let thread = Budget(thread);
+                    let thread = Group(thread);
                     if ResumeThread(thread.0) == u32::MAX {
                         return Err(io::Error::last_os_error());
                     }

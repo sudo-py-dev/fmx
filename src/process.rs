@@ -25,7 +25,8 @@ const ERROR_TAIL_LINES: usize = 6;
 const MAX_LINE_BYTES: usize = 16 * 1024;
 const OUTPUT_QUEUE_LINES: usize = 64;
 /// How long a program asked to quit gracefully may take to finish its file.
-const QUIT_GRACE: Duration = Duration::from_secs(15);
+/// Long enough for a slow disk; what was written so far is kept after that.
+const QUIT_GRACE: Duration = Duration::from_secs(60);
 
 /// A `Command` that never inherits our stdin and opens no console window.
 pub fn command(program: &Path) -> Command {
@@ -110,13 +111,55 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// A helper program that is stopped with everything it started, unless it ended.
-struct Helper {
+/// A program that is stopped with everything it started, unless it ended.
+/// yt-dlp and LibreOffice, for one, work in a second program of their own.
+pub struct ProgramTree {
     child: Child,
     ended: bool,
+    /// On Windows, closing it stops every program in it.
+    _group: memory_limit::Group,
 }
 
-impl Drop for Helper {
+impl ProgramTree {
+    /// Starts `cmd`, with a hard limit on the memory its programs use together.
+    pub fn spawn(cmd: &mut Command, memory: Option<usize>) -> std::io::Result<Self> {
+        memory_limit::prepare_tree(cmd);
+        if let Some(bytes) = memory {
+            memory_limit::prepare(cmd, bytes)?;
+        }
+        let mut child = cmd.spawn()?;
+        // On Windows the child starts suspended, and joining the group resumes it.
+        match memory_limit::attach_tree(&child, memory) {
+            Ok(group) => Ok(Self {
+                child,
+                ended: false,
+                _group: group,
+            }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    /// How the program ended, once it has.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let status = self.child.try_wait()?;
+        self.ended |= status.is_some();
+        Ok(status)
+    }
+}
+
+impl Drop for ProgramTree {
     fn drop(&mut self) {
         if !self.ended {
             memory_limit::kill_tree(&self.child);
@@ -169,16 +212,10 @@ pub fn capture<S: AsRef<std::ffi::OsStr>>(
     cmd.args(args)
         .stdout(shown(Pipe::Stdout))
         .stderr(shown(Pipe::Stderr));
-    memory_limit::prepare_tree(&mut cmd);
-    let child = cmd.spawn().map_err(spawn_error)?;
-    let mut helper = Helper {
-        child,
-        ended: false,
-    };
-    let _tree = memory_limit::attach_tree(&helper.child).map_err(spawn_error)?;
+    let mut helper = ProgramTree::spawn(&mut cmd, None).map_err(spawn_error)?;
     let source: Option<Box<dyn Read + Send>> = match pipe {
-        Pipe::Stdout => helper.child.stdout.take().map(|p| Box::new(p) as _),
-        Pipe::Stderr => helper.child.stderr.take().map(|p| Box::new(p) as _),
+        Pipe::Stdout => helper.take_stdout().map(|p| Box::new(p) as _),
+        Pipe::Stderr => helper.take_stderr().map(|p| Box::new(p) as _),
     };
     let source = source.ok_or_else(|| spawn_error(std::io::Error::other("missing output pipe")))?;
     let (tx, rx) = mpsc::sync_channel(1);
@@ -211,9 +248,8 @@ pub fn capture<S: AsRef<std::ffi::OsStr>>(
         }
         // Waited for only once the pipe is closed, see `kill_tree`.
         if bytes.is_some()
-            && let Some(status) = helper.child.try_wait().map_err(spawn_error)?
+            && let Some(status) = helper.try_wait().map_err(spawn_error)?
         {
-            helper.ended = true;
             return Ok((bytes.unwrap_or_default(), status));
         }
         if start.elapsed() >= timeout {
@@ -348,20 +384,11 @@ fn run_with_limit(
     if stop == StopMode::Quit {
         cmd.stdin(Stdio::piped());
     }
-    if let Some(limit) = memory_limit {
-        memory_limit::prepare(&mut cmd, limit).map_err(|e| RunError::Spawn(name.clone(), e))?;
-    }
-    let mut child = spawn(cmd.args(args), &name)?;
-    // On Windows the child starts suspended; assign the job before resuming it.
-    // Keep the job alive until supervision finishes. Any setup error kills child.
-    let _budget = memory_limit
-        .map(|limit| memory_limit::attach(&child.0, limit))
-        .transpose()
-        .map_err(|e| RunError::Spawn(name.clone(), e))?;
+    let mut program = spawn(cmd.args(args), memory_limit, &name)?;
     let quit = match stop {
         StopMode::Kill => None,
         StopMode::Quit => {
-            let mut stdin = child.0.stdin.take();
+            let mut stdin = program.child.stdin.take();
             Some(move || {
                 if let Some(stdin) = stdin.as_mut() {
                     // The child may have exited before receiving q; supervise
@@ -375,7 +402,7 @@ fn run_with_limit(
     };
     supervise(
         name,
-        child,
+        program,
         None::<std::process::ChildStderr>,
         watch,
         cancel,
@@ -403,10 +430,10 @@ pub fn run_fed(
     let producer_log = producer.stderr.take();
     let mut producer = KillOnDrop(producer);
     let mut cmd = command(program);
-    let child = spawn(cmd.args(args).stdin(feed), &name)?;
+    let program = spawn(cmd.args(args).stdin(feed), None, &name)?;
     supervise(
         name,
-        child,
+        program,
         producer_log,
         Watch::Stdout,
         cancel,
@@ -415,11 +442,8 @@ pub fn run_fed(
     )
 }
 
-fn spawn(cmd: &mut Command, name: &str) -> Result<KillOnDrop, RunError> {
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map(KillOnDrop)
+fn spawn(cmd: &mut Command, memory: Option<usize>, name: &str) -> Result<ProgramTree, RunError> {
+    ProgramTree::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()), memory)
         .map_err(|e| RunError::Spawn(name.to_owned(), e))
 }
 
@@ -427,7 +451,7 @@ fn spawn(cmd: &mut Command, name: &str) -> Result<KillOnDrop, RunError> {
 /// `quit`, cancelling asks it to finish gracefully instead of killing it.
 fn supervise(
     name: String,
-    mut child: KillOnDrop,
+    mut program: ProgramTree,
     extra_log: Option<impl Read + Send + 'static>,
     watch: Watch,
     cancel: &AtomicBool,
@@ -436,13 +460,13 @@ fn supervise(
 ) -> Result<(), RunError> {
     let (out_tx, out_rx) = mpsc::sync_channel(OUTPUT_QUEUE_LINES);
     let (log_tx, log_rx) = mpsc::sync_channel(OUTPUT_QUEUE_LINES);
-    if let Some(out) = child.0.stdout.take() {
+    if let Some(out) = program.take_stdout() {
         spawn_line_reader(out, out_tx);
     }
     if let Some(log) = extra_log {
         spawn_line_reader(log, log_tx.clone());
     }
-    if let Some(err) = child.0.stderr.take() {
+    if let Some(err) = program.take_stderr() {
         spawn_line_reader(err, log_tx);
     }
 
@@ -482,7 +506,7 @@ fn supervise(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // Closing a pipe does not mean the process has exited. Keep draining
             // its other pipe and checking cancellation until it actually exits.
-            Err(mpsc::RecvTimeoutError::Disconnected) => match child.0.try_wait() {
+            Err(mpsc::RecvTimeoutError::Disconnected) => match program.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Err(error) => break Err(error),
                 Ok(None) => thread::sleep(POLL_INTERVAL),
@@ -579,6 +603,32 @@ mod tests {
         });
         assert!(matches!(result, Err(RunError::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// yt-dlp and LibreOffice do their work in a program they start themselves.
+    #[test]
+    fn cancelling_stops_the_programs_a_job_started_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (started, survived) = (dir.path().join("started"), dir.path().join("survived"));
+        let script = "(touch \"$0\"; sleep 1; touch \"$1\") & wait";
+        let args = [
+            "-c".into(),
+            script.into(),
+            (&started).into(),
+            (&survived).into(),
+        ];
+        let cancel = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(400));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            run(Path::new("/bin/sh"), &args, StopMode::Kill, &cancel, |_| {})
+        });
+        assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+        assert!(started.exists());
+        thread::sleep(Duration::from_millis(1200));
+        assert!(!survived.exists(), "still running after Cancel");
     }
 
     #[test]
