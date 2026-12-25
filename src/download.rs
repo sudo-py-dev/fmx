@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{measure, tr, trf};
 use crate::options::{DownloadAudio, DownloadContainer, DownloadKind, DownloadOptions};
 use crate::process::{ProgramTree, command};
 
@@ -489,12 +489,15 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
         let mut parts = vec![match total {
             Some(t) => trf(
                 "download.progress_of",
-                &[("done", &human_bytes(done)), ("total", &human_bytes(t))],
+                &[
+                    ("done", &measure(human_bytes(done))),
+                    ("total", &measure(human_bytes(t))),
+                ],
             ),
-            None => human_bytes(done),
+            None => measure(human_bytes(done)),
         }];
         if let Some(speed) = field(3).filter(|s| *s > 0.0) {
-            parts.push(format!("{}/s", human_bytes(speed)));
+            parts.push(measure(format!("{}/s", human_bytes(speed))));
         }
         if let Some(eta) = field(4) {
             parts.push(trf("download.left", &[("time", &clock(eta))]));

@@ -459,7 +459,8 @@ impl FmxApp {
             welcome_step: (!settings.welcome_seen && !self_test).then_some(0),
             welcome_shell_offer: None,
             leaving: None,
-            may_close: false,
+            // A screenshot run closes by itself, with jobs or without.
+            may_close: cfg!(debug_assertions) && std::env::var_os("FMX_SCREENSHOT").is_some(),
             settings,
         };
         let due = now_secs().saturating_sub(app.settings.last_update_check)
@@ -569,7 +570,10 @@ impl FmxApp {
                 // The longest recorder detail: time, size and the frame warning.
                 let detail = trf(
                     "record.recording",
-                    &[("time", &"12:34"), ("size", &"812.4 MB")],
+                    &[
+                        ("time", &"12:34"),
+                        ("size", &i18n::measure("812.4 MB".to_owned())),
+                    ],
                 );
                 let detail = format!("{detail} · {}", tr("record.dropping_frames"));
                 app.queue.pretend_running(0, None, Some(detail));
@@ -577,10 +581,14 @@ impl FmxApp {
                 // A download's own detail line, and a step of unknown length.
                 let done = trf(
                     "download.progress_of",
-                    &[("done", &"3.1 MB"), ("total", &"7.8 MB")],
+                    &[
+                        ("done", &i18n::measure("3.1 MB".to_owned())),
+                        ("total", &i18n::measure("7.8 MB".to_owned())),
+                    ],
                 );
                 let left = trf("download.left", &[("time", &"0:08")]);
-                let detail = format!("{done} · 551.9 KB/s · {left}");
+                let speed = i18n::measure("551.9 KB/s".to_owned());
+                let detail = format!("{done} · {speed} · {left}");
                 app.queue.pretend_running(0, Some(0.42), Some(detail));
                 app.queue
                     .pretend_running(1, None, Some(tr("download.step_merge").to_owned()));
@@ -3188,7 +3196,7 @@ impl FmxApp {
         };
         let mut parts = Vec::new();
         if let Some(bytes) = details.bytes {
-            parts.push(human_size(bytes));
+            parts.push(i18n::measure(human_size(bytes)));
         }
         if let Some(secs) = details.duration {
             parts.push(clock(Duration::from_secs_f64(secs)));
@@ -5101,29 +5109,37 @@ fn welcome_dialog(
                 });
             });
             ui.add_space(12.0);
-            let body_height = (screen.height() - 260.0).clamp(60.0, 270.0);
+            // Room for everything around the text, the menu switch included,
+            // so that the text needs no scrolling in the smallest window.
+            let around = if shell_offer.is_some() { 260.0 } else { 200.0 };
+            let body_height = (screen.height() - around).clamp(60.0, 330.0);
+            // A larger zoom can leave less room; then the bar shows that there
+            // is more, and the artwork gives way to the text.
+            let is_low = body_height < 260.0;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             ScrollArea::vertical()
                 .id_salt(("welcome_body", step))
                 .min_scrolled_height(body_height)
                 .max_height(body_height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
                         // Symbolic artwork is supplementary; the heading names the task.
-                        ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
-                        ui.add_space(12.0);
+                        if !is_low {
+                            ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
+                            ui.add_space(12.0);
+                        }
                         ui.add(
                             Label::new(RichText::new(tr(pages[step].0)).size(24.0).strong()).wrap(),
                         );
                     });
-                    ui.add_space(16.0);
+                    ui.add_space(8.0);
                     for paragraph in tr(pages[step].1).split("\n\n") {
-                        ui.add(Label::new(paragraph).wrap());
                         ui.add_space(8.0);
+                        ui.add(Label::new(paragraph).wrap());
                     }
                     if step == pages.len() - 1 {
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         ui.add(
                             Label::new(
                                 RichText::new(tr("welcome.reassurance"))
@@ -8128,6 +8144,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Run by the next test in a process of its own: the language is global.
+    #[test]
+    #[ignore = "helper process"]
+    fn welcome_text_in_every_language() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::MIN_SIZE.into());
+        let mut cut = Vec::new();
+        for (code, _) in i18n::languages() {
+            i18n::set_language(Some(code));
+            for step in 0..WELCOME_PAGES {
+                let ctx = egui::Context::default();
+                icons::install(&ctx);
+                theme::apply(&ctx, ThemeChoice::Light, true);
+                let mut shapes = Vec::new();
+                let mut bounds = egui::Rect::NOTHING;
+                for _ in 0..4 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let mut offer = true;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        let offer = (step + 1 == WELCOME_PAGES).then_some(&mut offer);
+                        bounds = welcome_dialog(ui.ctx(), step, offer).response.rect;
+                    });
+                    output.textures_delta.clear();
+                    shapes = output.shapes;
+                }
+                assert!(screen.contains_rect(bounds), "{code} {step}: {bounds:?}");
+                for shape in shapes {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && !shape
+                            .clip_rect
+                            .expand(1.0)
+                            .contains_rect(text.visual_bounding_rect())
+                    {
+                        let below = text.visual_bounding_rect().bottom() - shape.clip_rect.bottom();
+                        cut.push(format!("{code} {step} by {below}: {}", text.galley.text()));
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+
+    #[test]
+    fn no_welcome_text_is_cut_in_the_smallest_window() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["welcome_text_in_every_language", "--ignored", "--nocapture"])
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{told}");
     }
 
     #[test]

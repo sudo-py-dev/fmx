@@ -485,7 +485,10 @@ impl RecordingProgress {
                 "record.recording",
                 &[
                     ("time", &download::clock((now - started).as_secs_f64())),
-                    ("size", &download::human_bytes(self.bytes)),
+                    (
+                        "size",
+                        &crate::i18n::measure(download::human_bytes(self.bytes)),
+                    ),
                 ],
             );
             return Some(if self.behind {

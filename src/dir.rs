@@ -137,12 +137,20 @@ mod tests {
     /// Lays out `text` with FMX's fonts and returns its rows as `(char, x)` in
     /// logical order.
     fn layout(text: &str, wrap_width: f32) -> Vec<Vec<(char, f32)>> {
+        layout_in(&context(), text, wrap_width)
+    }
+
+    fn context() -> egui::Context {
         let ctx = egui::Context::default();
         crate::icons::install(&ctx);
         // Fonts load on the first frame; the frame's texture uploads are not needed.
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .textures_delta
             .clear();
+        ctx
+    }
+
+    fn layout_in(ctx: &egui::Context, text: &str, wrap_width: f32) -> Vec<Vec<(char, f32)>> {
         let galley = ctx.fonts_mut(|fonts| {
             fonts.layout(
                 text.to_owned(),
@@ -278,6 +286,66 @@ mod tests {
         let rows = layout("\u{200F}MP4 קובץ", f32::INFINITY);
         assert!(x_of(&rows[0], 'M') > x_of(&rows[0], 'ק'), "{rows:?}");
         assert!(x_of(&rows[0], 'ק') > x_of(&rows[0], 'ץ'), "{rows:?}");
+    }
+
+    /// Numbers and what follows them that swapped places: "MB 20" for "20 MB".
+    fn swapped_numbers(ctx: &egui::Context, text: &str) -> Vec<String> {
+        let row: Vec<(char, f32)> = layout_in(ctx, text, f32::INFINITY)
+            .concat()
+            .into_iter()
+            .filter(|(c, _)| !('\u{2066}'..='\u{2069}').contains(c))
+            .collect();
+        let is_unit = |c: char| c == '×' || c.is_ascii_alphabetic();
+        let mut swapped = Vec::new();
+        for (i, &(c, x)) in row.iter().enumerate() {
+            let space = usize::from(row.get(i + 1).is_some_and(|(c, _)| *c == ' '));
+            let Some(&(next, next_x)) = row.get(i + 1 + space) else {
+                continue;
+            };
+            let measure =
+                (c.is_ascii_digit() && is_unit(next)) || (c == '×' && next.is_ascii_digit());
+            if measure && next_x < x {
+                swapped.push(row[i..=i + 1 + space].iter().map(|(c, _)| c).collect());
+            }
+        }
+        swapped
+    }
+
+    #[test]
+    fn numbers_keep_their_units_in_right_to_left_languages() {
+        let ctx = context();
+        let mut wrong = Vec::new();
+        for (language, text) in [
+            ("he", include_str!("../locales/he.json")),
+            ("ar", include_str!("../locales/ar.json")),
+        ] {
+            for (key, text) in crate::i18n::parse(text, true) {
+                // Any number will do for the ones filled in later.
+                let mut filled = String::new();
+                for part in text.split('{') {
+                    let rest = part.split_once('}').map_or(part, |(_, rest)| rest);
+                    filled += if rest.len() == part.len() { "" } else { "640" };
+                    filled += rest;
+                }
+                for swap in swapped_numbers(&ctx, &filled) {
+                    wrong.push(format!("{language} {key}: {swap}"));
+                }
+            }
+        }
+        let size = crate::i18n::isolate("3.1 MB");
+        for sentence in ["\u{200F}{} מתוך {}", "\u{200F}{} · {} · נותרו 0:08"] {
+            let text = sentence.replace("{}", &size);
+            wrong.extend(swapped_numbers(&ctx, &text));
+            // The parts still follow each other from right to left.
+            let row = layout_in(&ctx, &text, f32::INFINITY).concat();
+            let at: Vec<f32> = row
+                .iter()
+                .filter(|(c, _)| *c == '3')
+                .map(|(_, x)| *x)
+                .collect();
+            assert!(at[0] > at[1], "{text}");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Glyphs off the pixel grid look heavier than their neighbours.
