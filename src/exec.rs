@@ -812,7 +812,7 @@ fn pdf_text(spec: &JobSpec, toolbox: &Toolbox, cancel: &AtomicBool) -> Result<St
         &docs::pdf_to_text(input, text_file.path()),
         cancel,
     )?;
-    std::fs::read_to_string(text_file.path()).map_err(JobError::Io)
+    office::read_text(text_file.path()).map_err(JobError::Office)
 }
 
 /// Lays out the PDF's text with Poppler and writes it as a Word document.

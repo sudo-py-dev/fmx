@@ -959,7 +959,7 @@ impl FmxApp {
         let kind = self.tool.input_kind();
         let pick = move || {
             let root = rfd::FileDialog::new().pick_folder()?;
-            Some(scan_input_folder(root, kind))
+            Some(scan_input_folder(root, kind, MAX_SCAN_FILES))
         };
         picker::open(ctx, self.input_dialog(), pick);
     }
@@ -1229,6 +1229,11 @@ impl FmxApp {
     /// Handles the files chosen in the dialogs that no single control owns.
     fn take_picked_files(&mut self, ctx: &egui::Context) {
         if let Some(paths) = picker::take(ctx, self.input_dialog()) {
+            if paths.len() >= MAX_SCAN_FILES {
+                let count = [("count", &paths.len() as &dyn std::fmt::Display)];
+                self.toasts
+                    .push(ToastKind::Error, trf("notice.scan_limit", &count));
+            }
             self.add_files(paths);
         }
         if let Some(path) = take_one(ctx, SAVE_LIST) {
@@ -6136,11 +6141,11 @@ fn accepts_input(kind: InputKind, path: &Path) -> bool {
                 .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str())))
 }
 
-/// Finds supported files without following symlinked directories.
-fn scan_input_folder(root: PathBuf, kind: InputKind) -> Vec<PathBuf> {
+/// Finds up to `limit` supported files without following symlinked directories.
+fn scan_input_folder(root: PathBuf, kind: InputKind, limit: usize) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
+    'folders: while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -6149,13 +6154,13 @@ fn scan_input_folder(root: PathBuf, kind: InputKind) -> Vec<PathBuf> {
             match entry.file_type() {
                 Ok(t) if t.is_dir() => stack.push(path),
                 Ok(t) if (t.is_file() || t.is_symlink()) && accepts_input(kind, &path) => {
-                    found.push(path)
+                    found.push(path);
+                    if found.len() >= limit {
+                        break 'folders;
+                    }
                 }
                 _ => {}
             }
-        }
-        if found.len() >= MAX_SCAN_FILES {
-            break;
         }
     }
     found.sort();
@@ -7899,9 +7904,15 @@ mod tests {
         let mut expected = vec![image, video];
         expected.sort();
         assert_eq!(
-            scan_input_folder(dir.path().to_path_buf(), InputKind::Slides),
+            scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 100),
             expected
         );
+        let limited = scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 1);
+        assert_eq!(limited.len(), 1, "never more than the limit");
+        // Both files side by side, too: the limit counts files, not folders.
+        std::fs::write(dir.path().join("second.png"), []).unwrap();
+        let limited = scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 1);
+        assert_eq!(limited.len(), 1, "never more than the limit");
     }
 
     #[test]

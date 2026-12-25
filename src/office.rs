@@ -11,7 +11,7 @@ use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::pdfgen::{Block, Span};
 
 /// Largest XML part read from a document package (guards against zip bombs).
@@ -90,14 +90,18 @@ pub(crate) fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-/// Reads at most `limit` bytes; callers retain their format's decoding rules.
+/// Reads everything, or fails when there is more than `limit` bytes; callers
+/// retain their format's decoding rules.
 pub(crate) fn read_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    reader.take(limit).read_to_end(&mut bytes)?;
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(std::io::Error::other(tr("error.document_too_large")));
+    }
     Ok(bytes)
 }
 
-fn read_text(path: &Path) -> Result<String, OfficeError> {
+pub(crate) fn read_text(path: &Path) -> Result<String, OfficeError> {
     let bytes = read_bytes(File::open(path)?, MAX_TEXT_BYTES)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1136,6 +1140,14 @@ pub fn text_pages(text: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half a document must never pass for the whole one.
+    #[test]
+    fn a_document_over_the_limit_is_refused_not_cut_short() {
+        assert_eq!(read_bytes(&b"four"[..], 4).unwrap(), b"four");
+        let error = read_bytes(&b"five!"[..], 4).unwrap_err();
+        assert_eq!(error.to_string(), tr("error.document_too_large"));
+    }
 
     #[test]
     fn pptx_content_budget_counts_all_slides() {
