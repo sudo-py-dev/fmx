@@ -82,6 +82,12 @@ impl Draft {
     }
 }
 
+/// The dialog that asks for the cover of `file`. Named by file, so a cover
+/// never lands on another one.
+pub(super) fn cover_dialog(file: &Path) -> (&'static str, &Path) {
+    ("cover", file)
+}
+
 #[derive(Default)]
 pub(super) struct TagEditor {
     selected: Option<PathBuf>,
@@ -255,9 +261,9 @@ impl TagEditor {
                     ui.add(Label::new(safe_name(cover)).truncate());
                 }
                 ui.horizontal_wrapped(|ui| {
-                    // Named by file, so a cover never lands on another one.
-                    let name = ("cover", selected.as_path());
-                    if let Some(path) = choose_button(ui, name, &["jpg", "jpeg", "png"]) {
+                    if let Some(path) =
+                        choose_button(ui, cover_dialog(selected), &["jpg", "jpeg", "png"])
+                    {
                         draft.cover_error = crate::tagging::validate_cover(&path).is_err();
                         if !draft.cover_error {
                             draft.values.cover = Some(path);

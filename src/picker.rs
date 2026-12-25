@@ -78,6 +78,19 @@ pub fn take(ctx: &Context, name: Id) -> Option<Vec<PathBuf>> {
     files.ok()
 }
 
+/// Drops the files of the dialogs called `names`, now or when they are chosen:
+/// what they were for is gone. A dialog that is open stays the only one.
+pub fn forget(ctx: &Context, names: impl IntoIterator<Item = Id>) {
+    ctx.data_mut(|d| {
+        if let Some(mut dialog) = d.get_temp::<Dialog>(slot())
+            && names.into_iter().any(|name| name == dialog.name)
+        {
+            dialog.name = Id::unique("forgotten_file_dialog");
+            d.insert_temp(slot(), dialog);
+        }
+    });
+}
+
 /// A button that asks for one file or folder: opens the dialog when `clicked`
 /// and returns the choice when it is made, in a later frame.
 pub fn choose(
@@ -150,6 +163,31 @@ mod tests {
             let picked = wait_for(|| take(&ctx, next));
             assert_eq!(picked, Some(vec!["new.mp4".into()]));
         }
+    }
+
+    #[test]
+    fn a_forgotten_dialog_gives_its_files_to_nobody() {
+        let ctx = Context::default();
+        let (cover, sound) = (Id::unique("cover"), Id::unique("sound"));
+        let (answer, wait) = mpsc::channel::<()>();
+        open(&ctx, cover, move || {
+            wait.recv().ok()?;
+            Some(vec!["old.png".into()])
+        });
+        forget(&ctx, [cover]);
+        open(&ctx, sound, || panic!("two dialogs at once"));
+        answer.send(()).unwrap();
+        // The next dialog opens once the forgotten one is closed.
+        let picked = wait_for(|| {
+            assert_eq!(take(&ctx, cover), None, "files of the last batch");
+            open(&ctx, sound, || Some(vec!["new.wav".into()]));
+            take(&ctx, sound)
+        });
+        assert_eq!(picked, Some(vec!["new.wav".into()]));
+
+        closed_dialog(&ctx, sound, Some("kept.wav"));
+        forget(&ctx, [cover]);
+        assert_eq!(take(&ctx, sound), Some(vec!["kept.wav".into()]));
     }
 
     #[test]

@@ -110,6 +110,9 @@ const SAVE_LIST: &str = "save_task_list";
 const LOAD_LIST: &str = "load_task_list";
 /// Folder scans stop after this many files.
 const MAX_SCAN_FILES: usize = 10_000;
+/// The dialogs that choose a file for the edit of the added files.
+const SUBTITLE: &str = "subtitle";
+const WATERMARK: &str = "watermark";
 /// Frames a `--self-test` run draws before closing.
 const SELF_TEST_FRAMES: u32 = 30;
 /// Progress below this is too early to estimate time left.
@@ -538,7 +541,7 @@ impl FmxApp {
         }
         #[cfg(debug_assertions)]
         if crate::devshot::wants_enqueue() && app.can_enqueue() {
-            app.enqueue();
+            app.enqueue(&cc.egui_ctx);
             if crate::devshot::wants_running() && app.tool == Tool::Record {
                 // The longest recorder detail: time, size and the frame warning.
                 let detail = trf(
@@ -954,14 +957,21 @@ impl FmxApp {
         picker::open(ctx, self.input_dialog(), pick);
     }
 
+    /// The dialog that adds a folder. Apart from [`Self::input_dialog`], since
+    /// only a folder has a limit.
+    fn folder_dialog(&self) -> Id {
+        Id::unique(("add_folder", self.input_generation))
+    }
+
     /// Adds every matching file under a folder, recursively.
     fn add_folder(&self, ctx: &egui::Context) {
         let kind = self.tool.input_kind();
         let pick = move || {
             let root = rfd::FileDialog::new().pick_folder()?;
-            Some(scan_input_folder(root, kind, MAX_SCAN_FILES))
+            // One more than is added tells whether the folder has more.
+            Some(scan_input_folder(root, kind, MAX_SCAN_FILES + 1))
         };
-        picker::open(ctx, self.input_dialog(), pick);
+        picker::open(ctx, self.folder_dialog(), pick);
     }
 
     fn pick_iso_files(&self, ctx: &egui::Context) {
@@ -973,8 +983,14 @@ impl FmxApp {
         picker::open(ctx, self.input_dialog(), pick);
     }
 
-    fn enqueue(&mut self) {
+    fn enqueue(&mut self, ctx: &egui::Context) {
         if self.tool == Tool::MediaInfo {
+            return;
+        }
+        // The last look can be old: the window sleeps when nothing happens.
+        self.look_for_files();
+        if let Some(reason) = self.input_missing() {
+            self.toasts.push(ToastKind::Error, reason);
             return;
         }
         let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
@@ -1011,6 +1027,9 @@ impl FmxApp {
                 specs
                     .into_iter()
                     .for_each(|s| self.queue.push_titled(s, title.clone()));
+                // A dialog still open for these files must not change the next ones.
+                self.forget_cover_dialogs(ctx);
+                picker::forget(ctx, [SUBTITLE, WATERMARK].map(Id::unique));
                 self.files.clear();
                 self.invalidate_input_picker();
                 self.tag_editor = tag_editor::TagEditor::default();
@@ -1030,6 +1049,11 @@ impl FmxApp {
             }
             Err(e) => self.toasts.push(ToastKind::Error, e.to_string()),
         }
+    }
+
+    fn forget_cover_dialogs(&self, ctx: &egui::Context) {
+        let name = |file: &PathBuf| Id::unique(tag_editor::cover_dialog(file));
+        picker::forget(ctx, self.files.iter().map(name));
     }
 
     fn can_enqueue(&self) -> bool {
@@ -1112,12 +1136,16 @@ impl FmxApp {
         if fresh {
             return;
         }
-        self.missing_file = self.files.iter().find(|p| !p.exists()).cloned();
-        self.files_checked = Some((Instant::now(), count));
+        self.look_for_files();
         if self.missing_file.is_some() {
             // Notice when the file comes back, too.
             ctx.request_repaint_after(FILE_CHECK_EVERY);
         }
+    }
+
+    fn look_for_files(&mut self) {
+        self.missing_file = self.files.iter().find(|p| !p.exists()).cloned();
+        self.files_checked = Some((Instant::now(), self.files.len()));
     }
 
     /// How many jobs the main action will add.
@@ -1165,7 +1193,7 @@ impl FmxApp {
             self.pick_files(ctx);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ENQUEUE)) && self.can_enqueue() {
-            self.enqueue();
+            self.enqueue(ctx);
         }
         if !self.show_settings
             && self.preview.is_none()
@@ -1229,7 +1257,11 @@ impl FmxApp {
     /// Handles the files chosen in the dialogs that no single control owns.
     fn take_picked_files(&mut self, ctx: &egui::Context) {
         if let Some(paths) = picker::take(ctx, self.input_dialog()) {
-            if paths.len() >= MAX_SCAN_FILES {
+            self.add_files(paths);
+        }
+        if let Some(mut paths) = picker::take(ctx, self.folder_dialog()) {
+            if paths.len() > MAX_SCAN_FILES {
+                paths.truncate(MAX_SCAN_FILES);
                 let count = [("count", &paths.len() as &dyn std::fmt::Display)];
                 self.toasts
                     .push(ToastKind::Error, trf("notice.scan_limit", &count));
@@ -2206,7 +2238,7 @@ impl FmxApp {
                             ui.horizontal_wrapped(|ui| {
                                 let choose = ui.button(tr("action.choose")).clicked();
                                 let exts = &["png", "jpg", "jpeg", "webp"];
-                                if let Some(path) = choose_file(ui, "watermark", choose, exts) {
+                                if let Some(path) = choose_file(ui, WATERMARK, choose, exts) {
                                     opts.edit.watermark = Some(path);
                                 }
                                 if opts.edit.watermark.is_some()
@@ -2783,7 +2815,7 @@ impl FmxApp {
                     .on_hover_text(ui.ctx().format_shortcut(&ENQUEUE))
                     .clicked()
                 {
-                    self.enqueue();
+                    self.enqueue(ui.ctx());
                 }
                 ui.add_space(10.0);
                 ui.with_layout(dir::leading(Align::Center), |ui| {
@@ -3259,6 +3291,7 @@ impl FmxApp {
                 .on_hover_text(tr("action.clear"))
                 .clicked()
             {
+                self.forget_cover_dialogs(ui.ctx());
                 self.files.clear();
                 self.invalidate_input_picker();
             }
@@ -3636,7 +3669,7 @@ impl FmxApp {
                     row(ui, tr("option.subtitle_file"), |ui| {
                         file_slot(
                             ui,
-                            "subtitle",
+                            SUBTITLE,
                             &mut opts.edit.subtitle,
                             &["srt", "ass", "ssa", "vtt"],
                         );
@@ -4121,7 +4154,7 @@ impl FmxApp {
                     row(ui, tr("option.subtitles"), |ui| {
                         file_slot(
                             ui,
-                            "subtitle",
+                            SUBTITLE,
                             &mut edit.subtitle,
                             &["srt", "ass", "ssa", "vtt"],
                         );
@@ -7174,7 +7207,7 @@ fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {
     row(ui, tr("option.watermark"), |ui| {
         file_slot(
             ui,
-            "watermark",
+            WATERMARK,
             &mut edit.watermark,
             &["png", "jpg", "jpeg", "webp", "bmp"],
         );
@@ -7856,6 +7889,93 @@ mod tests {
         // Taking the file off the list is enough, without another look.
         app.files = vec![dir.path().to_path_buf()];
         assert_eq!(app.input_missing(), None);
+    }
+
+    #[test]
+    fn a_file_deleted_just_before_adding_is_not_queued() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.tool = Tool::ToVideo(VideoFormat::Mp4);
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        app.files = vec![clip.clone()];
+        app.check_files(&ctx);
+        std::fs::remove_file(&clip).unwrap();
+        assert_eq!(app.input_missing(), None, "the last look is still used");
+        app.enqueue(&ctx);
+        assert!(app.queue.jobs().is_empty());
+        assert_eq!(
+            app.files,
+            std::slice::from_ref(&clip),
+            "kept, to be corrected"
+        );
+
+        std::fs::write(&clip, []).unwrap();
+        app.enqueue(&ctx);
+        assert_eq!(app.queue.jobs().len(), 1);
+    }
+
+    /// Waits until the dialog called `name`, which chose `files`, is closed.
+    #[cfg(target_os = "linux")]
+    fn close_dialog(ctx: &egui::Context, name: Id, files: Vec<PathBuf>) {
+        picker::open(ctx, name, || Some(files));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dialogs_of_the_last_batch_do_not_change_the_next_one() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        let cover = Id::unique(tag_editor::cover_dialog(&clip));
+        for (name, kept) in [
+            (Id::unique(SUBTITLE), false),
+            (Id::unique(WATERMARK), false),
+            (cover, false),
+            (Id::unique("sound"), true),
+        ] {
+            let mut app = test_app(&ctx);
+            app.tool = Tool::ToVideo(VideoFormat::Mp4);
+            app.files = vec![clip.clone()];
+            close_dialog(&ctx, name, vec!["chosen".into()]);
+            app.enqueue(&ctx);
+            assert_eq!(app.queue.jobs().len(), 1);
+            assert_eq!(picker::take(&ctx, name).is_some(), kept, "{name:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_folder_with_too_many_files_is_cut() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (first, last) = (dir.path().join("a.mp4"), dir.path().join("b.mp4"));
+        std::fs::write(&first, []).unwrap();
+        std::fs::write(&last, []).unwrap();
+        for (folder, count, cut) in [
+            (true, MAX_SCAN_FILES, false),
+            (true, MAX_SCAN_FILES + 1, true),
+            (false, MAX_SCAN_FILES + 1, false),
+        ] {
+            // The same file many times stands for a folder full of files.
+            let mut paths = vec![first.clone(); count];
+            paths[count - 1] = last.clone();
+            let mut app = test_app(&ctx);
+            app.toolbox = Toolbox::default();
+            app.tool = Tool::ToVideo(VideoFormat::Mp4);
+            let name = if folder {
+                app.folder_dialog()
+            } else {
+                app.input_dialog()
+            };
+            close_dialog(&ctx, name, paths);
+            app.take_picked_files(&ctx);
+            assert_eq!(app.files.contains(&last), !cut, "{count} files");
+            assert_eq!(app.toasts.len(), usize::from(cut), "{count} files");
+        }
     }
 
     #[test]

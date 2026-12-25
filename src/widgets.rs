@@ -1598,6 +1598,13 @@ pub struct Toasts {
     next_action: u64,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+impl Toasts {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 /// Long enough to notice a mistake and press the toast's button.
 const TOAST_ACTION_LIFETIME: Duration = Duration::from_secs(8);
