@@ -349,6 +349,24 @@ impl<'a> OutputAllocator<'a> {
     }
 }
 
+/// Gives a loaded or repeated job an output name that is still free.
+pub fn fresh_output(spec: &JobSpec, allocator: &mut OutputAllocator<'_>) -> PathBuf {
+    if spec.tool == Tool::Download {
+        return spec.output.clone();
+    }
+    let dir = spec.output.parent().unwrap_or(Path::new("."));
+    let stem = spec
+        .output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = spec
+        .output
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned());
+    allocator.allocate(dir, &stem, "", ext.as_deref(), Path::exists)
+}
+
 /// A path in lower case. It stays a path, so "a/./b" still equals "a/b".
 fn fold_case(path: &Path) -> PathBuf {
     path.to_string_lossy().to_lowercase().into()
@@ -361,22 +379,24 @@ fn capture_stem(prefix: &str, at: &jiff::ZonedDateTime) -> String {
 }
 
 /// Where tools without a source file (downloads, recordings) save by default.
-fn default_dir(sub: &str) -> PathBuf {
+/// The desktop names these folders, in the person's own language.
+fn default_dir(named: Option<PathBuf>, usual: &str) -> PathBuf {
     let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let preferred = home.join(sub);
+    let preferred = named.unwrap_or_else(|| home.join(usual));
     if preferred.is_dir() { preferred } else { home }
 }
 
 /// The folder a tool with no source file saves to when no output folder is
 /// set, or `None` when the tool saves beside its source files.
 pub fn default_output_dir(tool: Tool) -> Option<PathBuf> {
-    match tool {
-        Tool::Download => Some(default_dir("Downloads")),
-        Tool::Screenshot => Some(default_dir("Pictures")),
-        Tool::Record => Some(default_dir("Videos")),
-        Tool::RecordAudio => Some(default_dir("Music")),
-        _ => None,
-    }
+    let (named, usual) = match tool {
+        Tool::Download => (dirs::download_dir(), "Downloads"),
+        Tool::Screenshot => (dirs::picture_dir(), "Pictures"),
+        Tool::Record => (dirs::video_dir(), "Videos"),
+        Tool::RecordAudio => (dirs::audio_dir(), "Music"),
+        _ => return None,
+    };
+    Some(default_dir(named, usual))
 }
 
 /// What the user selected for one batch.
@@ -454,20 +474,17 @@ pub fn plan_jobs(
         output,
         options: sel.options.clone(),
     };
+    // Only tools without a source file have a folder of their own.
+    let dir = sel.output_dir.map(Path::to_path_buf);
+    let dir = dir.or_else(|| default_output_dir(tool)).unwrap_or_default();
     match tool {
         Tool::Download => {
             if !docs::is_web_url(sel.url) {
                 return Err(JobError::BadUrl);
             }
-            let dir = sel
-                .output_dir
-                .map_or_else(|| default_dir("Downloads"), Path::to_path_buf);
             return Ok(vec![spec(Vec::new(), Some(sel.url.trim().to_owned()), dir)]);
         }
         Tool::Screenshot => {
-            let dir = sel
-                .output_dir
-                .map_or_else(|| default_dir("Pictures"), Path::to_path_buf);
             let output = allocate_output(
                 &dir,
                 &capture_stem("screenshot", &jiff::ZonedDateTime::now()),
@@ -480,10 +497,6 @@ pub fn plan_jobs(
         }
         Tool::Record | Tool::RecordAudio => {
             let audio = sel.tool == Tool::RecordAudio;
-            let dir = sel.output_dir.map_or_else(
-                || default_dir(if audio { "Music" } else { "Videos" }),
-                Path::to_path_buf,
-            );
             let output = allocate_output(
                 &dir,
                 &capture_stem(
@@ -583,6 +596,51 @@ mod tests {
             url: "",
             output_dir: out,
             options: opts,
+        }
+    }
+
+    /// Run by the next test with its own desktop settings.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a helper of the next test"]
+    fn print_default_folders() {
+        for tool in [
+            Tool::Download,
+            Tool::Screenshot,
+            Tool::Record,
+            Tool::RecordAudio,
+        ] {
+            println!("[{}]", default_output_dir(tool).unwrap().display());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn default_folders_are_the_ones_the_desktop_names() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config");
+        std::fs::create_dir(&config).unwrap();
+        let mut settings = String::new();
+        let names = ["הורדות", "תמונות", "סרטונים", "מוזיקה"];
+        for (kind, name) in ["DOWNLOAD", "PICTURES", "VIDEOS", "MUSIC"]
+            .iter()
+            .zip(names)
+        {
+            settings.push_str(&format!("XDG_{kind}_DIR=\"$HOME/{name}\"\n"));
+            std::fs::create_dir(home.path().join(name)).unwrap();
+        }
+        std::fs::write(config.join("user-dirs.dirs"), settings).unwrap();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jobs::tests::print_default_folders"])
+            .args(["--ignored", "--nocapture"])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", &config)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(run.stdout).unwrap();
+        for name in names {
+            let folder = format!("[{}]", home.path().join(name).display());
+            assert!(text.contains(&folder), "{folder} is not in {text}");
         }
     }
 

@@ -191,17 +191,7 @@ impl Queue {
         let mut allocator = crate::jobs::OutputAllocator::new(&mut claimed);
         for job in &mut self.jobs {
             if matches!(job.state, JobState::Failed(_) | JobState::Cancelled) && pick(job) {
-                if job.spec.tool != crate::catalog::Tool::Download && job.spec.output.exists() {
-                    let output = &job.spec.output;
-                    let dir = output.parent().unwrap_or(std::path::Path::new("."));
-                    let stem = output
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let ext = output.extension().map(|e| e.to_string_lossy().into_owned());
-                    job.spec.output =
-                        allocator.allocate(dir, &stem, "", ext.as_deref(), |p| p.exists());
-                }
+                job.spec.output = crate::jobs::fresh_output(&job.spec, &mut allocator);
                 job.state = JobState::Queued;
                 job.detail = None;
                 job.cancel.store(false, Ordering::Relaxed);
@@ -397,6 +387,26 @@ mod tests {
             std::fs::read(&original).expect("read"),
             b"someone else's file"
         );
+    }
+
+    #[test]
+    fn retry_does_not_share_a_name_with_a_newer_job() {
+        let mut queue = Queue::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The name was free again after the first job failed, so a second one
+        // for the same file took it.
+        queue.push(spec(dir.path(), "x"));
+        queue.jobs[0].state = JobState::Failed("boom".into());
+        queue.push(spec(dir.path(), "x"));
+        queue.retry_failed();
+        assert_ne!(queue.jobs()[0].spec.output, queue.jobs()[1].spec.output);
+        // Two failed jobs with one name part ways, too.
+        for job in &mut queue.jobs {
+            job.spec.output = dir.path().join("y.bmp");
+            job.state = JobState::Failed("boom".into());
+        }
+        queue.retry_failed();
+        assert_ne!(queue.jobs()[0].spec.output, queue.jobs()[1].spec.output);
     }
 
     #[test]

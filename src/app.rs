@@ -1327,7 +1327,7 @@ impl FmxApp {
                 let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
                 let mut allocator = OutputAllocator::new(&mut claimed);
                 for mut spec in specs {
-                    spec.output = fresh_output(&spec, &mut allocator);
+                    spec.output = jobs::fresh_output(&spec, &mut allocator);
                     self.queue.push(spec);
                 }
             }
@@ -6403,24 +6403,6 @@ fn preset_takes(tool: Tool, path: &Path) -> bool {
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str()))
-}
-
-/// Gives a loaded job an output name that doesn't overwrite anything.
-fn fresh_output(spec: &JobSpec, allocator: &mut OutputAllocator<'_>) -> PathBuf {
-    if spec.tool == Tool::Download {
-        return spec.output.clone();
-    }
-    let dir = spec.output.parent().unwrap_or(Path::new("."));
-    let stem = spec
-        .output
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = spec
-        .output
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned());
-    allocator.allocate(dir, &stem, "", ext.as_deref(), Path::exists)
 }
 
 /// A drive as the picker lists it: "HL-DT-ST DVDRAM GH24 (/dev/sr0)".
