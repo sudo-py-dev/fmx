@@ -25,14 +25,21 @@ fn slot() -> Id {
 /// Runs `ask`, which shows a dialog and returns the chosen files. Does
 /// nothing while another dialog is still open.
 pub fn open(ctx: &Context, name: Id, ask: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static) {
+    let (tx, rx) = mpsc::channel();
     if let Some(dialog) = ctx.data(|d| d.get_temp::<Dialog>(slot())) {
-        // Files that are ready here belong to a control that is not shown any
-        // more, so they are dropped.
-        if poll(&dialog) == Err(mpsc::TryRecvError::Empty) {
-            return;
+        match poll(&dialog) {
+            Err(mpsc::TryRecvError::Empty) => return,
+            // Clicked again just as the files arrived: they are still wanted.
+            Ok(files) if dialog.name == name => {
+                let _ = tx.send(files);
+                let files = Arc::new(Mutex::new(rx));
+                ctx.data_mut(|d| d.insert_temp(slot(), Dialog { name, files }));
+                return;
+            }
+            // Cancelled, or for a control that is not shown any more.
+            _ => {}
         }
     }
-    let (tx, rx) = mpsc::channel();
     let files = Arc::new(Mutex::new(rx));
     ctx.data_mut(|d| d.insert_temp(slot(), Dialog { name, files }));
     let repaint = ctx.clone();
@@ -122,16 +129,35 @@ mod tests {
         assert_eq!(take(&ctx, subtitle), None, "taken once");
     }
 
+    /// A dialog that has closed with `files`, before anyone took them.
+    fn closed_dialog(ctx: &Context, name: Id, files: Option<&str>) {
+        let (tx, rx) = mpsc::channel();
+        if let Some(file) = files {
+            tx.send(vec![PathBuf::from(file)]).unwrap();
+        }
+        let files = Arc::new(Mutex::new(rx));
+        ctx.data_mut(|d| d.insert_temp(slot(), Dialog { name, files }));
+    }
+
     #[test]
     fn files_nobody_wants_and_cancelled_dialogs_make_room_for_the_next() {
         let ctx = Context::default();
         let (gone, next) = (Id::unique("gone"), Id::unique("next"));
-        for answer in [Some(vec![PathBuf::from("old.mp4")]), None] {
-            open(&ctx, gone, move || answer);
-            // Clicks do nothing until the first dialog has closed.
-            let picked = wait_for(|| choose(&ctx, next, true, || Some("new.mp4".into())));
-            assert_eq!(picked, Some("new.mp4".into()));
-            assert_eq!(take(&ctx, gone), None, "dropped");
+        for files in [Some("old.mp4"), None] {
+            closed_dialog(&ctx, gone, files);
+            assert_eq!(take(&ctx, next), None, "files of another dialog");
+            open(&ctx, next, || Some(vec!["new.mp4".into()]));
+            let picked = wait_for(|| take(&ctx, next));
+            assert_eq!(picked, Some(vec!["new.mp4".into()]));
         }
+    }
+
+    #[test]
+    fn a_second_click_does_not_lose_the_file_just_chosen() {
+        let ctx = Context::default();
+        let name = Id::unique("subtitle");
+        closed_dialog(&ctx, name, Some("a.srt"));
+        let picked = choose(&ctx, name, true, || panic!("asked again"));
+        assert_eq!(picked, Some("a.srt".into()));
     }
 }
