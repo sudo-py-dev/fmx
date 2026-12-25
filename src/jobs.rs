@@ -273,13 +273,29 @@ pub fn allocate_output(
 pub struct OutputAllocator<'a> {
     claimed: &'a mut HashSet<PathBuf>,
     next_suffix: HashMap<(PathBuf, Option<String>), u64>,
+    /// The claimed names in lower case, on systems whose disks see "A.mp4"
+    /// and "a.mp4" as one file.
+    folded: Option<HashSet<String>>,
 }
 
 impl<'a> OutputAllocator<'a> {
     pub fn new(claimed: &'a mut HashSet<PathBuf>) -> Self {
+        Self::with_case(claimed, cfg!(any(windows, target_os = "macos")))
+    }
+
+    fn with_case(claimed: &'a mut HashSet<PathBuf>, ignore_case: bool) -> Self {
+        let folded = ignore_case.then(|| claimed.iter().map(|p| fold_case(p)).collect());
         Self {
             claimed,
             next_suffix: HashMap::new(),
+            folded,
+        }
+    }
+
+    fn is_claimed(&self, path: &Path) -> bool {
+        match &self.folded {
+            Some(names) => names.contains(&fold_case(path)),
+            None => self.claimed.contains(path),
         }
     }
 
@@ -292,12 +308,10 @@ impl<'a> OutputAllocator<'a> {
         exists: impl Fn(&Path) -> bool,
     ) -> PathBuf {
         let base = format!("{stem}{suffix}");
-        let next = self
-            .next_suffix
-            .entry((dir.join(&base), ext.map(str::to_owned)))
-            .or_default();
+        let family = (dir.join(&base), ext.map(str::to_owned));
+        let mut next = self.next_suffix.get(&family).copied().unwrap_or(0);
         loop {
-            let counter = if *next == 0 {
+            let counter = if next == 0 {
                 String::new()
             } else {
                 format!(" ({next})")
@@ -307,13 +321,21 @@ impl<'a> OutputAllocator<'a> {
                 None => format!("{base}{counter}"),
             };
             let path = dir.join(name);
-            *next += 1;
-            if !self.claimed.contains(&path) && !exists(&path) {
+            next += 1;
+            if !self.is_claimed(&path) && !exists(&path) {
+                self.next_suffix.insert(family, next);
+                if let Some(names) = &mut self.folded {
+                    names.insert(fold_case(&path));
+                }
                 self.claimed.insert(path.clone());
                 return path;
             }
         }
     }
+}
+
+fn fold_case(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 /// Sortable local capture time, with milliseconds and filesystem-safe separators.
@@ -595,6 +617,26 @@ mod tests {
             |p| p == taken,
         );
         assert_eq!(second, PathBuf::from("/out/clip (2).mp4"));
+    }
+
+    /// Windows and macOS disks see "A.mp4" and "a.mp4" as one file.
+    #[test]
+    fn names_that_differ_only_in_case_collide_where_the_disk_ignores_case() {
+        let dir = Path::new("/out");
+        for (ignore_case, second) in [(true, "a (1).mp4"), (false, "a.mp4")] {
+            let mut claimed = HashSet::new();
+            let mut allocator = OutputAllocator::with_case(&mut claimed, ignore_case);
+            let mut allocate = |stem| allocator.allocate(dir, stem, "", Some("mp4"), |_| false);
+            assert_eq!(allocate("A"), dir.join("A.mp4"));
+            assert_eq!(allocate("a"), dir.join(second));
+        }
+        // A name claimed by an earlier batch counts too.
+        let mut claimed = HashSet::from([dir.join("Clip.MP4")]);
+        let mut allocator = OutputAllocator::with_case(&mut claimed, true);
+        assert_eq!(
+            allocator.allocate(dir, "clip", "", Some("mp4"), |_| false),
+            dir.join("clip (1).mp4")
+        );
     }
 
     #[test]
