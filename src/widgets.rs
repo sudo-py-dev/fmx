@@ -566,6 +566,12 @@ fn ink(ui: &egui::Ui) -> Color32 {
     }
 }
 
+/// The hairline between two rows of a list, along the top of the second.
+fn row_divider(ui: &egui::Ui, row: Rect) {
+    let line = Stroke::new(1.0, ink(ui).gamma_multiply(0.08));
+    ui.painter().hline(row.x_range(), row.top(), line);
+}
+
 /// A list of [`nav_item`]s whose selection highlight glides from the old
 /// row to the new one. `content` adds the rows and returns the selected
 /// row's index and rect, if a row is selected.
@@ -689,9 +695,22 @@ pub fn paint_card(painter: &egui::Painter, rect: Rect, p: &Palette, dark: bool) 
 }
 
 /// A tool card's smallest size; cards grow to fill the row evenly.
-pub const CARD_SIZE: Vec2 = Vec2::new(204.0, 76.0);
+pub const CARD_SIZE: Vec2 = Vec2::new(198.0, 76.0);
+/// The space between two cards. A card leaves 6 of its own height free, so the
+/// rows end up as far apart as the columns.
+pub const CARD_GAP: Vec2 = Vec2::new(18.0, 12.0);
 /// The widest a tool card grows.
-pub const CARD_MAX_WIDTH: f32 = 260.0;
+pub const CARD_MAX_WIDTH: f32 = 254.0;
+
+/// The width of each card in a grid filling the row.
+pub fn card_width(ui: &egui::Ui) -> f32 {
+    let gap = CARD_GAP.x;
+    let available = ui.available_width();
+    let columns = ((available + gap) / (CARD_SIZE.x + gap)).floor().max(1.0);
+    ((available - gap * (columns - 1.0)) / columns)
+        .min(CARD_MAX_WIDTH)
+        .floor()
+}
 
 /// Reserve space before entering a card's ID scope. In a wrapping row, a bare
 /// scope would paint at the current cursor before the parent can wrap it.
@@ -725,14 +744,11 @@ pub fn tool_card(
             response.is_pointer_button_down_on(),
             MOTION * 0.5,
         );
-        let card = rect.shrink(3.0);
+        // Full width, so cards line up with the headings above them.
+        let card = rect.shrink2(Vec2::new(0.0, 3.0));
         let painter = ui.painter();
         paint_card(painter, card, &p, ui.visuals().dark_mode);
-        let ink = if ui.visuals().dark_mode {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0, 0, 6)
-        };
+        let ink = ink(ui);
         painter.rect_filled(
             card,
             CornerRadius::same(theme::CARD_RADIUS),
@@ -1260,11 +1276,7 @@ pub fn pref_row(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, ink(ui).gamma_multiply(0.08)),
-        );
+        row_divider(ui, rect);
     }
     let mut y = if stacked {
         rect.top() + 12.0
@@ -1324,11 +1336,7 @@ pub fn list_row(
     let controls_width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(120.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::hover());
     if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, ink(ui).gamma_multiply(0.08)),
-        );
+        row_divider(ui, rect);
     }
     let inner = rect;
     // The tile at the start edge.
@@ -1408,12 +1416,7 @@ pub fn pref_block(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui
             });
         });
     if !first {
-        let rect = frame.response.rect;
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, ink(ui).gamma_multiply(0.08)),
-        );
+        row_divider(ui, frame.response.rect);
     }
 }
 
@@ -1593,6 +1596,13 @@ struct Toast {
 pub struct Toasts {
     items: Vec<Toast>,
     next_action: u64,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Toasts {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -2103,12 +2113,9 @@ mod tool_grid_bounds_tests {
                         ui.with_layout(egui::Layout::top_down(align), |ui| {
                             egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
                                 let bounds = ui.available_rect_before_wrap();
-                                let gap = 12.0;
-                                let available = ui.available_width();
-                                let columns = ((available + gap) / (CARD_SIZE.x + gap)).floor().max(1.0);
-                                let card_width = ((available - gap * (columns - 1.0)) / columns).min(CARD_MAX_WIDTH).floor();
+                                let card_width = card_width(ui);
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                                    ui.spacing_mut().item_spacing = CARD_GAP;
                                     for (index, format) in crate::catalog::ImageFormat::ALL.into_iter().enumerate() {
                                         let card = tool_card_cell(ui, card_width, |ui| ui.push_id(index, |ui| {
                                             tool_card(ui, card_width, crate::art::tool(crate::catalog::Tool::ToImage(format)), format.label(), "", false)

@@ -9,9 +9,13 @@
 //!   loopback driver such as BlackHole.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::options::{RecordAudio, ScreenRect};
-use crate::process;
+use crate::process::{self, Pipe};
+
+/// How long a program may take to list the screens or sound devices.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Audio devices that carry what the computer plays rather than a microphone.
 const LOOPBACK_NAMES: [&str; 9] = [
@@ -155,19 +159,16 @@ fn split_sound(audio: Vec<String>) -> Devices {
 
 /// ffmpeg's device list for an input format (written to stderr).
 fn list_devices(ffmpeg: &Path, format: &str, input: &str) -> String {
-    process::command(ffmpeg)
-        .args([
-            "-hide_banner",
-            "-list_devices",
-            "true",
-            "-f",
-            format,
-            "-i",
-            input,
-        ])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stderr).into_owned())
-        .unwrap_or_default()
+    let args = [
+        "-hide_banner",
+        "-list_devices",
+        "true",
+        "-f",
+        format,
+        "-i",
+        input,
+    ];
+    process::capture_text(ffmpeg, args, Pipe::Stderr, LIST_TIMEOUT)
 }
 
 /// `[dshow @ 0x1] "Microphone (Realtek Audio)" (audio)` → the quoted name.
@@ -208,13 +209,8 @@ fn avfoundation_device(line: &str) -> Option<(String, String)> {
 }
 
 fn xrandr_monitors() -> Vec<Monitor> {
-    let Ok(out) = process::command(Path::new("xrandr"))
-        .arg("--listmonitors")
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
+    let args = ["--listmonitors"];
+    process::capture_text(Path::new("xrandr"), args, Pipe::Stdout, LIST_TIMEOUT)
         .lines()
         .filter_map(parse_xrandr_monitor)
         .collect()

@@ -26,11 +26,17 @@ pub const BUTTON_HEIGHT: f32 = 32.0;
 pub const SMALL_BUTTON_HEIGHT: f32 = 26.0;
 
 /// A page's vertical scroll area. Its scroll bar floats over a margin of its
-/// own on the right, where egui puts it even in right-to-left layouts, so the
-/// bar never covers text and content keeps its width when the bar shows.
+/// own on the end edge, so the bar never covers text and content keeps its
+/// width when the bar shows.
 pub fn page_scroll() -> egui::ScrollArea {
+    let (left, right) = if crate::dir::is_rtl() {
+        (10, 0)
+    } else {
+        (0, 10)
+    };
     egui::ScrollArea::vertical().content_margin(Margin {
-        right: 10,
+        left,
+        right,
         ..Margin::ZERO
     })
 }
@@ -275,7 +281,10 @@ fn style_for(base: &egui::Style, p: &Palette, dark: bool, reduce_motion: bool) -
         color: Color32::from_black_alpha(shadow_alpha),
     };
     v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.45 } else { 0.25 });
-    v.selection.stroke = Stroke::new(2.0, p.accent);
+    // Also the text of a selected choice, on the fill above: the accent alone
+    // is too close to it.
+    let selected = p.accent.lerp_to_gamma(p.text, 0.65);
+    v.selection.stroke = Stroke::new(2.0, selected);
     v.handle_shape = egui::style::HandleShape::Circle;
     v.slider_trailing_fill = true;
     v.striped = true;
@@ -305,8 +314,15 @@ fn style_for(base: &egui::Style, p: &Palette, dark: bool, reduce_motion: bool) -
     style
 }
 
-/// Applies the theme preference and both light and dark styles.
+/// Applies the theme preference and both light and dark styles, in the
+/// direction of the active language. Call it again when the language changes.
 pub fn apply(ctx: &egui::Context, choice: ThemeChoice, reduce_motion: bool) {
+    apply_in(ctx, choice, reduce_motion, crate::dir::is_rtl());
+}
+
+/// `rtl` mirrors what egui draws itself: the arrow of a drop-down, scroll
+/// bars, and the title and close button of a window.
+fn apply_in(ctx: &egui::Context, choice: ThemeChoice, reduce_motion: bool, rtl: bool) {
     ctx.set_theme(choice.preference());
     // A desktop with no dark-mode preference (GNOME's "Default") is light,
     // and so is the frame the system draws around the window.
@@ -314,6 +330,7 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, reduce_motion: bool) {
     for (theme, palette, dark) in [(Theme::Dark, &DARK, true), (Theme::Light, &LIGHT, false)] {
         let base = egui::Style {
             visuals: theme.default_visuals(),
+            right_to_left: rtl,
             ..Default::default()
         };
         ctx.set_style_of(theme, style_for(&base, palette, dark, reduce_motion));
@@ -369,6 +386,31 @@ mod tests {
                 assert!(contrast(p.text_weak, bg) >= 4.5, "secondary text");
             }
             assert!(contrast(p.on_accent, p.accent) >= 3.0, "button label");
+        }
+    }
+
+    /// A selected choice is text in the selection's color on its fill.
+    #[test]
+    fn selected_choices_stay_readable() {
+        for (p, dark) in [(DARK, true), (LIGHT, false)] {
+            let style = style_for(&egui::Style::default(), &p, dark, true);
+            let selection = style.visuals.selection;
+            for bg in [p.panel, p.surface, p.sunken] {
+                let fill = bg.blend(selection.bg_fill);
+                let ratio = contrast(selection.stroke.color, fill);
+                assert!(ratio >= 4.5, "dark {dark}: {ratio:.1}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_themes_follow_the_direction_of_the_language() {
+        let ctx = egui::Context::default();
+        for rtl in [true, false] {
+            apply_in(&ctx, ThemeChoice::System, true, rtl);
+            for theme in [Theme::Dark, Theme::Light] {
+                assert_eq!(ctx.style_of(theme).right_to_left, rtl, "{theme:?}");
+            }
         }
     }
 

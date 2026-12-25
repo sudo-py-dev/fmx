@@ -1078,6 +1078,42 @@ pub struct MediaToolOptions {
     pub extra_tags: Vec<crate::tagging::TagField>,
 }
 
+impl MediaToolOptions {
+    /// The title, artist and album to write, with where each belongs. Writing
+    /// the tags and checking the saved file both go by this.
+    pub fn main_tag_edits(
+        &self,
+    ) -> impl Iterator<Item = (crate::tagging::TagScope, &'static str, &str)> {
+        [
+            ("title", &self.title),
+            ("artist", &self.artist),
+            ("album", &self.album),
+        ]
+        .into_iter()
+        .zip(self.tag_write)
+        .zip(self.tag_scopes)
+        .filter(|(((_, value), write), _)| {
+            if self.tag_explicit {
+                *write
+            } else {
+                !value.trim().is_empty()
+            }
+        })
+        .map(|(((key, value), _), scope)| (scope, key, value.as_str()))
+    }
+
+    /// How many cover pictures the edited file has.
+    pub fn covers_after_edit(&self, source: &crate::probe::MediaInfo) -> usize {
+        if self.remove_cover {
+            0
+        } else if self.cover.is_some() {
+            1
+        } else {
+            source.cover_count()
+        }
+    }
+}
+
 impl Default for MediaToolOptions {
     fn default() -> Self {
         Self {

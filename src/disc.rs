@@ -5,8 +5,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::cso::CsoError;
+use crate::process::{Pipe, capture_text};
 
 /// A disc drive: the path ffmpeg opens it by, and a name to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,20 +23,19 @@ pub fn optical_drives() -> Vec<Drive> {
     if cfg!(windows) {
         let script =
             "Get-CimInstance Win32_CDROMDrive | ForEach-Object { \"$($_.Drive)|$($_.Caption)\" }";
-        let out = crate::process::command(Path::new("powershell"))
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output();
-        out.map(|o| parse_windows_drives(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or_default()
+        let args = ["-NoProfile", "-NonInteractive", "-Command", script];
+        parse_windows_drives(&list("powershell", &args))
     } else if cfg!(target_os = "macos") {
-        let out = crate::process::command(Path::new("diskutil"))
-            .arg("list")
-            .output();
-        out.map(|o| parse_diskutil(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or_default()
+        parse_diskutil(&list("diskutil", &["list"]))
     } else {
         linux_drives(Path::new("/sys/block"))
     }
+}
+
+/// What a system program that lists the drives printed on Windows and macOS.
+fn list(program: &str, args: &[&str]) -> String {
+    let timeout = Duration::from_secs(20);
+    capture_text(Path::new(program), args, Pipe::Stdout, timeout)
 }
 
 /// `/sys/block/sr0` and its siblings, named by their vendor and model.

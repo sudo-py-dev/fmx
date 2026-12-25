@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::time::Duration;
 
-use crate::process::command;
+use crate::process::{Pipe, capture_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum External {
@@ -223,7 +223,7 @@ impl Toolbox {
             .collect();
         let encoders = paths
             .get(&External::Ffmpeg)
-            .map(|ffmpeg| list_encoders(ffmpeg))
+            .map(|ffmpeg| list_encoders(ffmpeg, ENCODER_LIST_TIMEOUT))
             .unwrap_or_default();
         Self { paths, encoders }
     }
@@ -245,18 +245,12 @@ impl Toolbox {
     }
 }
 
-fn list_encoders(ffmpeg: &Path) -> HashSet<String> {
-    let output = command(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stderr(Stdio::null())
-        .output();
-    match output {
-        Ok(out) => parse_encoders(&String::from_utf8_lossy(&out.stdout)),
-        Err(e) => {
-            tracing::warn!(error = %e, "could not list ffmpeg encoders");
-            HashSet::new()
-        }
-    }
+/// The window waits for this list, so a program that hangs is given up on.
+const ENCODER_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn list_encoders(ffmpeg: &Path, timeout: Duration) -> HashSet<String> {
+    let args = ["-hide_banner", "-encoders"];
+    parse_encoders(&capture_text(ffmpeg, args, Pipe::Stdout, timeout))
 }
 
 /// Parses `ffmpeg -encoders`: rows look like ` V....D libx264   description`.
@@ -283,6 +277,22 @@ mod tests {
         let set = parse_encoders(text);
         assert!(set.contains("libx264") && set.contains("aac"));
         assert!(!set.contains("="));
+    }
+
+    /// The person can choose any file as ffmpeg, and the window waits for this.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_ends_does_not_block_the_encoder_list() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("ffmpeg");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 5\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let encoders = list_encoders(&program, Duration::from_millis(100));
+        assert!(encoders.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

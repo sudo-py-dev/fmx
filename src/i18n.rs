@@ -226,7 +226,33 @@ mod tests {
                 let w = word.to_lowercase();
                 let informal = matches!(
                     w.as_str(),
-                    "du" | "dein" | "deine" | "deinen" | "deinem" | "deiner" | "dich" | "dir"
+                    "du" | "dein"
+                        | "deine"
+                        | "deinen"
+                        | "deinem"
+                        | "deiner"
+                        | "dich"
+                        | "dir"
+                        // Orders to a "du".
+                        | "ändere"
+                        | "drücke"
+                        | "entferne"
+                        | "füge"
+                        | "gib"
+                        | "klicke"
+                        | "lade"
+                        | "nutze"
+                        | "öffne"
+                        | "probiere"
+                        | "prüfe"
+                        | "schließe"
+                        | "speichere"
+                        | "starte"
+                        | "verwende"
+                        | "wähle"
+                        | "wandle"
+                        | "zeichne"
+                        | "ziehe"
                 );
                 assert!(!informal, "{key} uses informal \"{word}\"; use Sie");
             }
@@ -242,54 +268,30 @@ mod tests {
     }
 
     #[test]
-    fn russian_translation_covers_every_english_key() {
+    fn every_language_has_every_text() {
         let en = &catalogs()[FALLBACK];
-        let ru_index = LOCALES.iter().position(|(code, _)| *code == "ru").unwrap();
-        let ru = &catalogs()[ru_index];
-        let missing: Vec<_> = en.keys().filter(|key| !ru.contains_key(*key)).collect();
-        assert!(
-            missing.is_empty(),
-            "missing Russian translations: {missing:?}"
-        );
-        assert!(ru.values().all(|text| !text.trim().is_empty()));
-        assert_eq!(ru.get("language.name").map(String::as_str), Some("Русский"));
-    }
-
-    #[test]
-    fn arabic_translation_covers_every_english_key() {
-        let en = &catalogs()[FALLBACK];
-        let ar_index = LOCALES.iter().position(|(code, _)| *code == "ar").unwrap();
-        let ar = &catalogs()[ar_index];
-        let missing: Vec<_> = en.keys().filter(|key| !ar.contains_key(*key)).collect();
-        assert!(
-            missing.is_empty(),
-            "missing Arabic translations: {missing:?}"
-        );
-        assert!(
-            ar.values()
-                .all(|text| !text.trim_start_matches(RTL_MARK).trim().is_empty())
-        );
-        assert_eq!(
-            ar.get("language.name")
-                .map(|name| name.trim_start_matches(RTL_MARK)),
-            Some("العربية")
-        );
-    }
-
-    #[test]
-    fn collage_translations_cover_all_languages() {
-        let en = &catalogs()[FALLBACK];
-        for ((code, _), map) in LOCALES.iter().zip(catalogs()).skip(1) {
-            for key in en.keys().filter(|key| {
-                key.starts_with("collage.")
-                    || matches!(key.as_str(), "join.grid2" | "join.grid3" | "join.featured")
-            }) {
-                assert!(map.contains_key(key), "{code}: missing {key}");
+        for ((code, _), map) in LOCALES.iter().zip(catalogs()) {
+            let missing: Vec<_> = en.keys().filter(|key| !map.contains_key(*key)).collect();
+            assert!(missing.is_empty(), "{code}: missing {missing:?}");
+            for (key, text) in map {
+                let text = text.trim_start_matches(RTL_MARK).trim();
+                assert!(!text.is_empty(), "{code}: {key} is empty");
             }
         }
     }
 
-    /// Translations may lag behind, but must not invent keys or drop placeholders.
+    /// Every language is listed by its own name.
+    #[test]
+    fn languages_are_listed_by_their_own_names() {
+        let own = |code| {
+            let index = LOCALES.iter().position(|(c, _)| *c == code).unwrap();
+            catalogs()[index]["language.name"].trim_start_matches(RTL_MARK)
+        };
+        assert_eq!(own("ru"), "Русский");
+        assert_eq!(own("ar"), "العربية");
+    }
+
+    /// Translations must not invent keys or drop placeholders.
     #[test]
     fn translations_match_english_keys_and_placeholders() {
         let en = &catalogs()[FALLBACK];
@@ -375,6 +377,116 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "missing locale keys: {missing:?}");
+    }
+
+    /// Source code without its `//` and `/* */` comments. Those marks inside a
+    /// text, as in a web address, stay.
+    fn without_comments(source: &str) -> String {
+        let mut code = String::with_capacity(source.len());
+        let mut rest = source;
+        while let Some(first) = rest.chars().next() {
+            let end_of = |mark: &str, from: usize| {
+                rest[from..]
+                    .find(mark)
+                    .map_or(rest.len(), |at| from + at + mark.len())
+            };
+            if rest.starts_with("//") {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+                continue;
+            }
+            if rest.starts_with("/*") {
+                rest = &rest[end_of("*/", 2)..];
+                continue;
+            }
+            let raw = rest.strip_prefix('r').map(|r| r.trim_start_matches('#'));
+            let length = if let Some(text) = raw.filter(|r| r.starts_with('"')) {
+                let start = rest.len() - text.len();
+                end_of(&format!("\"{}", "#".repeat(start - 1)), start + 1)
+            } else if first == '"' {
+                let mut escaped = false;
+                let close = rest[1..].find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                close.map_or(rest.len(), |at| at + 2)
+            } else if rest.starts_with("'\"'") {
+                3
+            } else if rest.starts_with("'\\\"'") {
+                4
+            } else {
+                first.len_utf8()
+            };
+            code.push_str(&rest[..length]);
+            rest = &rest[length..];
+        }
+        code
+    }
+
+    #[test]
+    fn only_comments_are_removed_from_code() {
+        for (source, expected) in [
+            (
+                "let x = 0; // tr(\"old\")\ntr(\"new\");",
+                "let x = 0; \ntr(\"new\");",
+            ),
+            ("a(); /* tr(\"old\")\n tr(\"old\") */ b();", "a();  b();"),
+            ("// tr(\"old\")", ""),
+        ] {
+            assert_eq!(without_comments(source), expected);
+        }
+        for kept in [
+            r#"open("https://a.b/*"); tr("new");"#,
+            r#"split('"'); split('\"'); tr("a \" // b\\");"#,
+            r##"json(r#"{"a": "//"}"#); path(r"C:\"); tr("new");"##,
+        ] {
+            assert_eq!(without_comments(kept), kept);
+        }
+    }
+
+    /// The code of a source file that ends up in the app: no comments, and no
+    /// `#[cfg(test)]` items, which end at the first line that closes them.
+    fn app_code(source: &str) -> String {
+        let mut code = String::with_capacity(source.len());
+        let source = without_comments(source);
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test") {
+                lines.by_ref().find(|line| line.starts_with('}'));
+            } else if !line.trim().is_empty() {
+                code.push_str(line);
+                code.push('\n');
+            }
+        }
+        code
+    }
+
+    #[test]
+    fn app_code_has_no_tests_and_no_comments() {
+        let source = "fn a() {\n    // tr(\"old\")\n    tr(\"shown\");\n}\n\
+            #[cfg(all(test, unix))]\nmod tests {\n    fn b() {\n        tr(\"tested\");\n    }\n}\n\
+            fn c() {}\n";
+        let expected = "fn a() {\n    tr(\"shown\");\n}\nfn c() {}\n";
+        assert_eq!(app_code(source), expected);
+    }
+
+    /// A text nobody shows is work for every translator.
+    #[test]
+    fn every_text_is_used_somewhere() {
+        let mut sources = Vec::new();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        collect_rust_sources(std::path::Path::new(dir), &mut sources);
+        sources.push(std::path::Path::new(dir).join("i18n.rs"));
+        let code: String = sources
+            .iter()
+            .map(|path| app_code(&std::fs::read_to_string(path).expect("source file")))
+            .collect();
+        let used: HashSet<&str> = code.split('"').collect();
+        let unused: Vec<_> = catalogs()[FALLBACK]
+            .keys()
+            .filter(|key| !used.contains(key.as_str()))
+            .collect();
+        assert!(unused.is_empty(), "texts nobody shows: {unused:?}");
     }
 
     fn collect_rust_sources(dir: &std::path::Path, sources: &mut Vec<std::path::PathBuf>) {

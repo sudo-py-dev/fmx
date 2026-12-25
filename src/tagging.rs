@@ -151,34 +151,11 @@ pub fn verify_saved(
     o: &crate::options::MediaToolOptions,
 ) -> Result<(), PlanError> {
     let actual = saved.tags.as_ref().ok_or(PlanError::MetadataVerification)?;
-    let covers = saved.streams.iter().filter(|s| s.attached_picture).count();
-    let expected_covers = if o.remove_cover {
-        0
-    } else if o.cover.is_some() {
-        1
-    } else {
-        source.streams.iter().filter(|s| s.attached_picture).count()
-    };
-    if covers != expected_covers {
+    let covers = saved.cover_count();
+    if covers != o.covers_after_edit(source) {
         return Err(PlanError::MetadataNotSaved(tr("media.cover").into()));
     }
-    let mut edits = Vec::new();
-    for (index, (key, value)) in [
-        ("title", &o.title),
-        ("artist", &o.artist),
-        ("album", &o.album),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if if o.tag_explicit {
-            o.tag_write[index]
-        } else {
-            !value.trim().is_empty()
-        } {
-            edits.push((o.tag_scopes[index], key, value.as_str()));
-        }
-    }
+    let mut edits: Vec<_> = o.main_tag_edits().collect();
     edits.extend(
         o.extra_tags
             .iter()

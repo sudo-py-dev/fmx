@@ -218,7 +218,7 @@ fn recipe(tool: Tool, input: &Input, output: &Path, opts: &Options) -> Result<Pl
             let count = o.sheet_columns * o.sheet_rows;
             let step = d / f64::from(count);
             let filter = format!(
-                "select='gte(t,selected_n*{step:.9})',scale={}:{}:force_original_aspect_ratio=decrease:reset_sar=1,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,tile={}x{}:padding=4:margin=4",
+                "select='gte(t,selected_n*{step:.9})',scale=iw*sar:ih,setsar=1,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,tile={}x{}:padding=4:margin=4",
                 o.thumbnail_width,
                 o.thumbnail_width * 9 / 16,
                 o.thumbnail_width,
@@ -283,37 +283,13 @@ fn recipe(tool: Tool, input: &Input, output: &Path, opts: &Options) -> Result<Pl
             args = args
                 .flag("-c:v", "copy")
                 .flag("-disposition:v", "attached_pic");
-            for (index, (key, value)) in [
-                ("title", &o.title),
-                ("artist", &o.artist),
-                ("album", &o.album),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if if o.tag_explicit {
-                    o.tag_write[index]
-                } else {
-                    !value.trim().is_empty()
-                } {
-                    args = args.flag(
-                        &crate::tagging::metadata_flag(o.tag_scopes[index]),
-                        format!("{key}={value}"),
-                    );
-                }
+            for (scope, key, value) in o.main_tag_edits() {
+                args = args.flag(
+                    &crate::tagging::metadata_flag(scope),
+                    format!("{key}={value}"),
+                );
             }
-            let cover_count = if o.remove_cover {
-                0
-            } else if o.cover.is_some() {
-                1
-            } else {
-                input
-                    .info
-                    .streams
-                    .iter()
-                    .filter(|s| s.attached_picture)
-                    .count()
-            };
+            let cover_count = o.covers_after_edit(&input.info);
             // Generic M4A tags use mdta; FFmpeg cannot combine that mode with
             // attached artwork. Keep its artwork-capable mode when covers exist.
             if o.tag_format == AudioFormat::M4a && cover_count == 0 {

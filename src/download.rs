@@ -449,7 +449,9 @@ pub fn human_bytes(bytes: f64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes;
     let mut unit = 0;
-    while value >= 1000.0 && unit + 1 < UNITS.len() {
+    // The rounded number decides: 999,960 bytes are "1.0 MB", not "1000.0 KB".
+    let rounds_to_1000 = |value: f64, unit| value >= if unit == 0 { 999.5 } else { 999.95 };
+    while rounds_to_1000(value, unit) && unit + 1 < UNITS.len() {
         value /= 1000.0;
         unit += 1;
     }
@@ -714,6 +716,23 @@ fn decode_thumbnail(bytes: &[u8]) -> image::ImageResult<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unit is chosen from the rounded number, never "1000.0 KB".
+    #[test]
+    fn sizes_round_up_into_the_next_unit() {
+        for (bytes, text) in [
+            (0.0, "0 B"),
+            (999.0, "999 B"),
+            (999.6, "1.0 KB"),
+            (999_940.0, "999.9 KB"),
+            (999_960.0, "1.0 MB"),
+            (999_999_999.0, "1.0 GB"),
+            (12_400_000.0, "12.4 MB"),
+            (5e15, "5000.0 TB"),
+        ] {
+            assert_eq!(human_bytes(bytes), text, "{bytes}");
+        }
+    }
 
     #[test]
     fn thumbnail_decode_rejects_oversized_headers_before_reading_pixels() {

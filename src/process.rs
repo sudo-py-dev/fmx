@@ -110,6 +110,136 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// A helper program that is stopped with everything it started, unless it ended.
+struct Helper {
+    child: Child,
+    ended: bool,
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if !self.ended {
+            memory_limit::kill_tree(&self.child);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Upper bound on how much output [`capture`] reads, so a broken program
+/// can't flood memory.
+const MAX_CAPTURE_BYTES: u64 = 1 << 20;
+
+/// Which output of a program [`capture`] reads; the other is discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+/// Runs a short helper program and returns what it printed. Output and time
+/// are limited separately, so one that hangs, never closes its pipe or prints
+/// without end is stopped, together with the programs it started: one of them
+/// could keep the pipe open, and the thread reading it waiting.
+pub fn capture<S: AsRef<std::ffi::OsStr>>(
+    program: &Path,
+    args: impl IntoIterator<Item = S>,
+    pipe: Pipe,
+    timeout: Duration,
+) -> Result<(Vec<u8>, std::process::ExitStatus), RunError> {
+    let name = program
+        .file_stem()
+        .unwrap_or(program.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    let spawn_error = |e| RunError::Spawn(name.clone(), e);
+    let stopped = |key| RunError::Failed {
+        program: name.clone(),
+        code: None,
+        log: tr(key).into(),
+    };
+    let shown = |wanted| {
+        if pipe == wanted {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
+    let mut cmd = command(program);
+    cmd.args(args)
+        .stdout(shown(Pipe::Stdout))
+        .stderr(shown(Pipe::Stderr));
+    memory_limit::prepare_tree(&mut cmd);
+    let child = cmd.spawn().map_err(spawn_error)?;
+    let mut helper = Helper {
+        child,
+        ended: false,
+    };
+    let _tree = memory_limit::attach_tree(&helper.child).map_err(spawn_error)?;
+    let source: Option<Box<dyn Read + Send>> = match pipe {
+        Pipe::Stdout => helper.child.stdout.take().map(|p| Box::new(p) as _),
+        Pipe::Stderr => helper.child.stderr.take().map(|p| Box::new(p) as _),
+    };
+    let source = source.ok_or_else(|| spawn_error(std::io::Error::other("missing output pipe")))?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let read = move || {
+        let mut bytes = Vec::new();
+        let result = source
+            .take(MAX_CAPTURE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    };
+    thread::Builder::new().spawn(read).map_err(spawn_error)?;
+    let start = Instant::now();
+    let mut bytes = None;
+    loop {
+        if bytes.is_none() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let output = result.map_err(spawn_error)?;
+                    if output.len() as u64 > MAX_CAPTURE_BYTES {
+                        return Err(stopped("error.probe_limit"));
+                    }
+                    bytes = Some(output);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(spawn_error(std::io::Error::other("reader disconnected")));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        // Waited for only once the pipe is closed, see `kill_tree`.
+        if bytes.is_some()
+            && let Some(status) = helper.child.try_wait().map_err(spawn_error)?
+        {
+            helper.ended = true;
+            return Ok((bytes.unwrap_or_default(), status));
+        }
+        if start.elapsed() >= timeout {
+            return Err(stopped("error.probe_timeout"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a helper program printed, or nothing when it failed or took longer
+/// than `timeout`: for lists the app can go on without.
+pub fn capture_text<S: AsRef<std::ffi::OsStr>>(
+    program: &Path,
+    args: impl IntoIterator<Item = S>,
+    pipe: Pipe,
+    timeout: Duration,
+) -> String {
+    match capture(program, args, pipe, timeout) {
+        Ok((bytes, _)) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read a helper program's list");
+            String::new()
+        }
+    }
+}
+
 fn spawn_line_reader<R: Read + Send + 'static>(mut source: R, tx: mpsc::SyncSender<String>) {
     thread::spawn(move || {
         let mut chunk = [0; 4096];
@@ -578,5 +708,51 @@ mod security_tests {
         spawn_line_reader(std::io::Cursor::new(data), tx);
         thread::sleep(Duration::from_millis(20));
         assert_eq!(rx.iter().count(), OUTPUT_QUEUE_LINES * 4);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod capture_tests {
+    use super::*;
+    #[test]
+    fn hanging_program_is_stopped_even_without_pipe_output() {
+        let started = Instant::now();
+        let result = capture(
+            Path::new("/bin/sh"),
+            ["-c", "exec sleep 5"],
+            Pipe::Stdout,
+            Duration::from_millis(50),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    /// A wrapper script can end while a program it started keeps the pipe open.
+    #[test]
+    fn programs_left_behind_by_a_helper_are_stopped_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (started, survived) = (dir.path().join("started"), dir.path().join("survived"));
+        let script = "(touch \"$0\"; sleep 1; touch \"$1\") &";
+        let args = [
+            "-c".as_ref(),
+            script.as_ref(),
+            started.as_os_str(),
+            survived.as_os_str(),
+        ];
+        let timeout = Duration::from_millis(500);
+        let result = capture(Path::new("/bin/sh"), args, Pipe::Stdout, timeout);
+        assert!(result.is_err(), "the pipe was still open");
+        assert!(started.exists());
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!survived.exists(), "still running after the time limit");
+    }
+    #[test]
+    fn excessive_output_is_rejected() {
+        let result = capture(
+            Path::new("/bin/sh"),
+            ["-c", "exec head -c 1048577 /dev/zero"],
+            Pipe::Stdout,
+            Duration::from_secs(2),
+        );
+        assert!(result.is_err());
     }
 }

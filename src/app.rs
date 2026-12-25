@@ -32,6 +32,7 @@ use crate::options::{
     self, Channels, Corner, DownloadKind, Edit, FrameMode, HwAccel, MixLayout, Options, Quality,
     Rect, Resolution, Rotation, SlideTransition,
 };
+use crate::picker;
 use crate::preview::{Mode as PreviewMode, Preview};
 use crate::process::spawn_detached;
 use crate::queue::{Job, JobId, JobState, Notifier, Queue};
@@ -102,44 +103,20 @@ const SETTINGS_COMPACT_WIDTH: f32 = 600.0;
 const SETTINGS_SCREEN_MARGIN: f32 = 80.0;
 /// Task-list files larger than this are refused.
 const MAX_TASK_LIST_BYTES: u64 = 10 << 20;
+/// How often the added files are looked up on the disk again.
+const FILE_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// The names of the dialogs for task lists.
+const SAVE_LIST: &str = "save_task_list";
+const LOAD_LIST: &str = "load_task_list";
 /// Folder scans stop after this many files.
 const MAX_SCAN_FILES: usize = 10_000;
+/// The dialogs that choose a file for the edit of the added files.
+const SUBTITLE: &str = "subtitle";
+const WATERMARK: &str = "watermark";
 /// Frames a `--self-test` run draws before closing.
 const SELF_TEST_FRAMES: u32 = 30;
 /// Progress below this is too early to estimate time left.
 const MIN_PROGRESS_FOR_ETA: f32 = 0.03;
-
-/// A Linux input picker runs away from the window event loop.
-#[cfg(target_os = "linux")]
-struct InputPicker {
-    generation: u64,
-    rx: mpsc::Receiver<Option<Vec<PathBuf>>>,
-}
-
-#[cfg(target_os = "linux")]
-impl InputPicker {
-    fn start(
-        generation: u64,
-        notify: Notifier,
-        work: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-            notify();
-        });
-        Self { generation, rx }
-    }
-
-    /// None means still open; Some(None) means cancelled, stale, or failed.
-    fn poll(&self, generation: u64) -> Option<Option<Vec<PathBuf>>> {
-        match self.rx.try_recv() {
-            Ok(paths) if self.generation == generation => Some(paths),
-            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => Some(None),
-            Err(mpsc::TryRecvError::Empty) => None,
-        }
-    }
-}
 
 /// What a pasted link points to, fetched with yt-dlp before downloading.
 struct LinkPreview {
@@ -267,9 +244,11 @@ pub struct FmxApp {
     toolbox: Toolbox,
     tool: Tool,
     files: Vec<PathBuf>,
-    #[cfg(target_os = "linux")]
-    input_picker: Option<InputPicker>,
-    #[cfg(target_os = "linux")]
+    /// The first added file that is gone, as of the last look at the disk.
+    missing_file: Option<PathBuf>,
+    /// When the disk was last asked, and how many files there were.
+    files_checked: Option<(Instant, usize)>,
+    /// Changes when files of an open dialog are no longer wanted.
     input_generation: u64,
     url: String,
     toasts: Toasts,
@@ -379,7 +358,6 @@ impl FmxApp {
         );
         let mut settings: Settings = decoded.unwrap_or_default();
         settings.sanitize();
-        theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         #[cfg(target_os = "linux")]
         theme::watch_desktop_theme(&cc.egui_ctx);
         // Clip/crop/subtitle edits belong to one batch, not to the next session.
@@ -397,6 +375,7 @@ impl FmxApp {
         if settings.language.is_some() || std::env::var_os("FMX_LANG").is_none() {
             i18n::set_language(settings.language.as_deref());
         }
+        theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         let ctx = cc.egui_ctx.clone();
         let toolbox = Toolbox::detect(settings.ffmpeg_path.as_deref());
         if toolbox.get(External::Ffmpeg).is_none() {
@@ -408,9 +387,8 @@ impl FmxApp {
             queue: Queue::new(),
             toolbox,
             files: Vec::new(),
-            #[cfg(target_os = "linux")]
-            input_picker: None,
-            #[cfg(target_os = "linux")]
+            missing_file: None,
+            files_checked: None,
             input_generation: 0,
             url: String::new(),
             toasts: Toasts::default(),
@@ -563,7 +541,7 @@ impl FmxApp {
         }
         #[cfg(debug_assertions)]
         if crate::devshot::wants_enqueue() && app.can_enqueue() {
-            app.enqueue();
+            app.enqueue(&cc.egui_ctx);
             if crate::devshot::wants_running() && app.tool == Tool::Record {
                 // The longest recorder detail: time, size and the frame warning.
                 let detail = trf(
@@ -782,7 +760,6 @@ impl FmxApp {
             self.files.clear();
         }
         if tool != self.tool {
-            #[cfg(target_os = "linux")]
             self.invalidate_input_picker();
             self.preview = None;
             self.preview_index = 0;
@@ -949,37 +926,16 @@ impl FmxApp {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn invalidate_input_picker(&mut self) {
         self.input_generation = self.input_generation.wrapping_add(1);
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_input_picker(&mut self, work: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static) {
-        if self.input_picker.is_none() {
-            self.input_picker = Some(InputPicker::start(
-                self.input_generation,
-                Arc::clone(&self.notifier),
-                work,
-            ));
-        }
+    /// The dialogs that add files, as long as the same tool is open.
+    fn input_dialog(&self) -> Id {
+        Id::unique(("add_files", self.input_generation))
     }
 
-    #[cfg(target_os = "linux")]
-    fn poll_input_picker(&mut self) {
-        if let Some(result) = self
-            .input_picker
-            .as_ref()
-            .and_then(|picker| picker.poll(self.input_generation))
-        {
-            self.input_picker = None;
-            if let Some(paths) = result {
-                self.add_files(paths);
-            }
-        }
-    }
-
-    fn pick_files(&mut self) {
+    fn pick_files(&self, ctx: &egui::Context) {
         let kind = self.tool.input_kind();
         // Translations are captured before the background thread starts.
         let supported = tr("filter.supported");
@@ -998,45 +954,43 @@ impl FmxApp {
                 dialog.add_filter(all, &["*"]).pick_files()
             }
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.input_dialog(), pick);
+    }
+
+    /// The dialog that adds a folder. Apart from [`Self::input_dialog`], since
+    /// only a folder has a limit.
+    fn folder_dialog(&self) -> Id {
+        Id::unique(("add_folder", self.input_generation))
     }
 
     /// Adds every matching file under a folder, recursively.
-    fn add_folder(&mut self) {
+    fn add_folder(&self, ctx: &egui::Context) {
         let kind = self.tool.input_kind();
         let pick = move || {
             let root = rfd::FileDialog::new().pick_folder()?;
-            Some(scan_input_folder(root, kind))
+            // One more than is added tells whether the folder has more.
+            Some(scan_input_folder(root, kind, MAX_SCAN_FILES + 1))
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.folder_dialog(), pick);
     }
 
-    fn pick_iso_files(&mut self) {
+    fn pick_iso_files(&self, ctx: &egui::Context) {
         let pick = || {
             rfd::FileDialog::new()
                 .add_filter("ISO", &["iso"])
                 .pick_files()
         };
-        #[cfg(target_os = "linux")]
-        self.start_input_picker(pick);
-        #[cfg(not(target_os = "linux"))]
-        if let Some(paths) = pick() {
-            self.add_files(paths);
-        }
+        picker::open(ctx, self.input_dialog(), pick);
     }
 
-    fn enqueue(&mut self) {
+    fn enqueue(&mut self, ctx: &egui::Context) {
         if self.tool == Tool::MediaInfo {
+            return;
+        }
+        // The last look can be old: the window sleeps when nothing happens.
+        self.look_for_files();
+        if let Some(reason) = self.input_missing() {
+            self.toasts.push(ToastKind::Error, reason);
             return;
         }
         let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
@@ -1073,8 +1027,9 @@ impl FmxApp {
                 specs
                     .into_iter()
                     .for_each(|s| self.queue.push_titled(s, title.clone()));
+                // A dialog still open for these files must not change the next ones.
+                picker::forget(ctx, [SUBTITLE, WATERMARK].map(Id::unique));
                 self.files.clear();
-                #[cfg(target_os = "linux")]
                 self.invalidate_input_picker();
                 self.tag_editor = tag_editor::TagEditor::default();
                 self.url.clear();
@@ -1145,11 +1100,10 @@ impl FmxApp {
             }
             InputKind::Capture => None,
             _ => {
-                if let Some(missing) = self.files.iter().find(|p| !p.exists()) {
-                    return Some(trf(
-                        "error.io",
-                        &[("error", &format!("file not found: {}", missing.display()))],
-                    ));
+                if let Some(missing) = &self.missing_file
+                    && self.files.contains(missing)
+                {
+                    return Some(trf("need.file_missing", &[("file", &file_name(missing))]));
                 }
                 match self.tool.arity() {
                     InputArity::Exactly(n) if count != n => {
@@ -1164,6 +1118,28 @@ impl FmxApp {
                 }
             }
         }
+    }
+
+    /// Looks whether the added files are still there: when the list changes,
+    /// and once a second, not in every frame. Files can be on a slow disk.
+    fn check_files(&mut self, ctx: &egui::Context) {
+        let count = self.files.len();
+        let fresh = self
+            .files_checked
+            .is_some_and(|(at, n)| n == count && at.elapsed() < FILE_CHECK_EVERY);
+        if fresh {
+            return;
+        }
+        self.look_for_files();
+        if self.missing_file.is_some() {
+            // Notice when the file comes back, too.
+            ctx.request_repaint_after(FILE_CHECK_EVERY);
+        }
+    }
+
+    fn look_for_files(&mut self) {
+        self.missing_file = self.files.iter().find(|p| !p.exists()).cloned();
+        self.files_checked = Some((Instant::now(), self.files.len()));
     }
 
     /// How many jobs the main action will add.
@@ -1208,10 +1184,10 @@ impl FmxApp {
             }
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ADD_FILES)) {
-            self.pick_files();
+            self.pick_files(ctx);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ENQUEUE)) && self.can_enqueue() {
-            self.enqueue();
+            self.enqueue(ctx);
         }
         if !self.show_settings
             && self.preview.is_none()
@@ -1272,7 +1248,29 @@ impl FmxApp {
 
     // ── Task lists ──────────────────────────────────────────────────────
 
-    fn save_task_list(&mut self) {
+    /// Handles the files chosen in the dialogs that no single control owns.
+    fn take_picked_files(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = picker::take(ctx, self.input_dialog()) {
+            self.add_files(paths);
+        }
+        if let Some(mut paths) = picker::take(ctx, self.folder_dialog()) {
+            if paths.len() > MAX_SCAN_FILES {
+                paths.truncate(MAX_SCAN_FILES);
+                let count = [("count", &paths.len() as &dyn std::fmt::Display)];
+                self.toasts
+                    .push(ToastKind::Error, trf("notice.scan_limit", &count));
+            }
+            self.add_files(paths);
+        }
+        if let Some(path) = take_one(ctx, SAVE_LIST) {
+            self.save_task_list(&path);
+        }
+        if let Some(path) = take_one(ctx, LOAD_LIST) {
+            self.load_task_list(&path);
+        }
+    }
+
+    fn save_task_list(&mut self, path: &Path) {
         let specs: Vec<&JobSpec> = self
             .queue
             .jobs()
@@ -1280,16 +1278,9 @@ impl FmxApp {
             .filter(|j| !matches!(j.state, JobState::Done { .. }))
             .map(|j| &j.spec)
             .collect();
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.task_list"), &["json"])
-            .set_file_name("fmx-tasks.json")
-            .save_file()
-        else {
-            return;
-        };
         let result = serde_json::to_vec_pretty(&specs)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&path, bytes));
+            .and_then(|bytes| std::fs::write(path, bytes));
         match result {
             Ok(()) => self.toasts.push(
                 ToastKind::Success,
@@ -1301,18 +1292,12 @@ impl FmxApp {
         }
     }
 
-    fn load_task_list(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.task_list"), &["json"])
-            .pick_file()
-        else {
-            return;
-        };
-        let read = std::fs::metadata(&path).and_then(|m| {
+    fn load_task_list(&mut self, path: &Path) {
+        let read = std::fs::metadata(path).and_then(|m| {
             if m.len() > MAX_TASK_LIST_BYTES {
                 Err(std::io::Error::other(tr("error.list_too_big")))
             } else {
-                std::fs::read(&path)
+                std::fs::read(path)
             }
         });
         let parsed = read
@@ -1512,10 +1497,9 @@ impl FmxApp {
 
     /// The ⋮ button with Save list (when there is one) and Load list.
     fn more_menu(&mut self, ui: &mut egui::Ui, can_save: bool) {
-        let more = widgets::button_tinted(
+        let more = widgets::button(
             ui,
             Some(icons::DOTS_THREE_VERTICAL),
-            Some(art::hue::SLATE),
             tr("action.more"),
             Kind::Ghost,
             Size::Regular,
@@ -1533,11 +1517,18 @@ impl FmxApp {
                     .clicked();
             });
         });
+        let filter = tr("filter.task_list");
         if save {
-            self.save_task_list();
+            picker::open(ui.ctx(), Id::unique(SAVE_LIST), move || {
+                let dialog = rfd::FileDialog::new().add_filter(filter, &["json"]);
+                Some(vec![dialog.set_file_name("fmx-tasks.json").save_file()?])
+            });
         }
         if load {
-            self.load_task_list();
+            picker::open(ui.ctx(), Id::unique(LOAD_LIST), move || {
+                let dialog = rfd::FileDialog::new().add_filter(filter, &["json"]);
+                Some(vec![dialog.pick_file()?])
+            });
         }
     }
 
@@ -1592,7 +1583,7 @@ impl FmxApp {
     }
 
     fn output_dir_picker(&mut self, ui: &mut egui::Ui) {
-        if widgets::button(
+        let change = widgets::button(
             ui,
             Some(icons::FOLDER),
             tr("action.change"),
@@ -1600,9 +1591,10 @@ impl FmxApp {
             Size::Small,
         )
         .on_hover_text(tr("hint.output_change"))
-        .clicked()
-            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        {
+        .clicked();
+        if let Some(dir) = picker::choose(ui.ctx(), Id::unique("output_folder"), change, || {
+            rfd::FileDialog::new().pick_folder()
+        }) {
             self.settings.output_dir = Some(dir);
         }
         if self.settings.output_dir.is_some()
@@ -1864,12 +1856,11 @@ impl FmxApp {
     /// Saved presets as cards: a click runs one on the files already added, or
     /// opens its tool with its settings.
     fn preset_cards(&mut self, ui: &mut egui::Ui) {
-        let gap = 12.0;
-        let card_width = card_width(ui, gap);
+        let card_width = widgets::card_width(ui);
         let mut picked = None;
         let presets = self.settings.presets.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            ui.spacing_mut().item_spacing = widgets::CARD_GAP;
             for preset in &presets {
                 widgets::tool_card_cell(ui, card_width, |ui| {
                     ui.push_id(("preset", preset.id), |ui| {
@@ -1890,19 +1881,7 @@ impl FmxApp {
                             reason.is_some(),
                         )
                         .on_hover_text(hover);
-                        let menu_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                dir::mirror_x(card.rect, card.rect.right() - 38.0, 28.0),
-                                card.rect.top() + 10.0,
-                            ),
-                            egui::Vec2::splat(28.0),
-                        );
-                        let mut actions = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("preset_actions")
-                                .max_rect(menu_rect)
-                                .layout(dir::leading(Align::Center)),
-                        );
+                        let mut actions = card_actions(ui, card.rect, "preset_actions");
                         let menu_clicked = self.preset_menu(&mut actions, preset, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(preset.id);
@@ -2054,7 +2033,7 @@ impl FmxApp {
         };
         let width = (ctx.content_rect().width() - 64.0).clamp(1.0, 400.0);
         let mut save = false;
-        let modal = egui::Modal::new(Id::unique("preset_dialog")).show(ctx, |ui| {
+        let modal = dialog_box(ctx, "preset_dialog").show(ctx, |ui| {
             ui.set_width(width);
             dir::vertical(ui, |ui| {
                 ui.heading(tr(if dialog.id.is_some() {
@@ -2140,11 +2119,10 @@ impl FmxApp {
     }
 
     fn tool_cards(&mut self, ui: &mut egui::Ui, tools: &[Tool], show_category: bool) {
-        let gap = 12.0;
-        let card_width = card_width(ui, gap);
+        let card_width = widgets::card_width(ui);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            ui.spacing_mut().item_spacing = widgets::CARD_GAP;
             for &tool in tools {
                 widgets::tool_card_cell(ui, card_width, |ui| {
                     ui.push_id(tool, |ui| {
@@ -2167,19 +2145,7 @@ impl FmxApp {
                             reason.is_some(),
                         )
                         .on_hover_text(hover);
-                        let menu_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                dir::mirror_x(card.rect, card.rect.right() - 38.0, 28.0),
-                                card.rect.top() + 10.0,
-                            ),
-                            egui::Vec2::splat(28.0),
-                        );
-                        let mut actions = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("tool_actions")
-                                .max_rect(menu_rect)
-                                .layout(dir::leading(Align::Center)),
-                        );
+                        let mut actions = card_actions(ui, card.rect, "tool_actions");
                         let menu_clicked = self.tool_menu(&mut actions, tool, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(tool);
@@ -2264,11 +2230,9 @@ impl FmxApp {
                                 );
                             }
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button(tr("action.choose")).clicked()
-                                    && let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
-                                        .pick_file()
-                                {
+                                let choose = ui.button(tr("action.choose")).clicked();
+                                let exts = &["png", "jpg", "jpeg", "webp"];
+                                if let Some(path) = choose_file(ui, WATERMARK, choose, exts) {
                                     opts.edit.watermark = Some(path);
                                 }
                                 if opts.edit.watermark.is_some()
@@ -2845,7 +2809,7 @@ impl FmxApp {
                     .on_hover_text(ui.ctx().format_shortcut(&ENQUEUE))
                     .clicked()
                 {
-                    self.enqueue();
+                    self.enqueue(ui.ctx());
                 }
                 ui.add_space(10.0);
                 ui.with_layout(dir::leading(Align::Center), |ui| {
@@ -2862,7 +2826,7 @@ impl FmxApp {
                         0.0
                     };
                     ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - picker).max(80.0));
+                        ui.set_max_width((ui.available_width() - picker).max(60.0));
                         ui.add(Label::new(RichText::new(&text).color(text_color)).truncate())
                             .on_hover_text(&text);
                     });
@@ -2925,7 +2889,7 @@ impl FmxApp {
                     TextEdit::singleline(&mut self.url)
                         .hint_text("https://…")
                         .font(egui::FontId::proportional(16.0))
-                        .margin(Margin::symmetric(10, 8))
+                        .margin(Margin::symmetric(10, 6))
                         .desired_width(f32::INFINITY),
                 );
                 if invalid_url {
@@ -3184,7 +3148,7 @@ impl FmxApp {
             .on_hover_text(ui.ctx().format_shortcut(&ADD_FILES))
             .clicked()
             {
-                self.pick_files();
+                self.pick_files(ui.ctx());
             }
             return;
         }
@@ -3236,7 +3200,7 @@ impl FmxApp {
             Some(FileAction::Info(i)) => self.show_media_info(i, ui.ctx()),
             Some(FileAction::Preview(i)) if inline => self.preview_index = i,
             Some(FileAction::Preview(i)) => self.open_preview(i, ui.ctx()),
-            Some(FileAction::Add) => self.pick_files(),
+            Some(FileAction::Add) => self.pick_files(ui.ctx()),
             None => {}
         }
     }
@@ -3278,7 +3242,7 @@ impl FmxApp {
                     .on_hover_text(ui.ctx().format_shortcut(&ADD_FILES))
                     .clicked()
                 {
-                    self.pick_files();
+                    self.pick_files(ui.ctx());
                 }
             }
             if kind == InputKind::Disc
@@ -3291,7 +3255,7 @@ impl FmxApp {
                 )
                 .clicked()
             {
-                self.pick_iso_files();
+                self.pick_iso_files(ui.ctx());
             }
             if !kind.picks_folders()
                 && widgets::button(
@@ -3308,7 +3272,7 @@ impl FmxApp {
                 ))
                 .clicked()
             {
-                self.add_folder();
+                self.add_folder(ui.ctx());
             }
             if has_files
                 && widgets::button(
@@ -3322,7 +3286,6 @@ impl FmxApp {
                 .clicked()
             {
                 self.files.clear();
-                #[cfg(target_os = "linux")]
                 self.invalidate_input_picker();
             }
         });
@@ -3676,23 +3639,7 @@ impl FmxApp {
                 quality_row(ui, &mut opts.quality);
             }
             Tool::BluRayToVideo => {
-                row(ui, tr("option.output_format"), |ui| {
-                    combo(
-                        ui,
-                        "bd_format",
-                        &mut opts.disc_video_format,
-                        &[
-                            VideoFormat::Mp4,
-                            VideoFormat::Mkv,
-                            VideoFormat::Avi,
-                            VideoFormat::Webm,
-                            VideoFormat::Mpg,
-                        ],
-                        |f| f.label().to_owned(),
-                    );
-                });
-                quality_row(ui, &mut opts.quality);
-                resolution_row(ui, &mut opts.resolution);
+                disc_video_rows(ui, opts);
             }
             Tool::Crop => {
                 row_hint(ui, tr("option.crop"), tr("hint.rect_exact"), |ui| {
@@ -3713,7 +3660,12 @@ impl FmxApp {
                 );
                 if !opts.edit.match_subtitles {
                     row(ui, tr("option.subtitle_file"), |ui| {
-                        file_slot(ui, &mut opts.edit.subtitle, &["srt", "ass", "ssa", "vtt"]);
+                        file_slot(
+                            ui,
+                            SUBTITLE,
+                            &mut opts.edit.subtitle,
+                            &["srt", "ass", "ssa", "vtt"],
+                        );
                     });
                 }
             }
@@ -3837,23 +3789,7 @@ impl FmxApp {
                     ui.add(DragValue::new(&mut opts.dvd_title).range(0..=99))
                         .on_hover_text(tr("hint.dvd_title"));
                 });
-                row(ui, tr("option.output_format"), |ui| {
-                    combo(
-                        ui,
-                        "disc_format",
-                        &mut opts.disc_video_format,
-                        &[
-                            VideoFormat::Mp4,
-                            VideoFormat::Mkv,
-                            VideoFormat::Avi,
-                            VideoFormat::Webm,
-                            VideoFormat::Mpg,
-                        ],
-                        |f| f.label().to_owned(),
-                    );
-                });
-                quality_row(ui, &mut opts.quality);
-                resolution_row(ui, &mut opts.resolution);
+                disc_video_rows(ui, opts);
             }
             Tool::CdToAudio => {
                 row(ui, tr("option.output_format"), |ui| {
@@ -3986,7 +3922,7 @@ impl FmxApp {
         let format = dialog.format;
         let adjustable = quality_applies(format, self.toolbox.get(External::Ffmpeg).is_some());
         let mut outcome = None;
-        let modal = egui::Modal::new(Id::unique("image_preset_dialog")).show(ctx, |ui| {
+        let modal = dialog_box(ctx, "image_preset_dialog").show(ctx, |ui| {
             ui.set_width(width);
             dir::vertical(ui, |ui| {
                 ui.heading(trf("image_preset.title", &[("format", &format.label())]));
@@ -4209,7 +4145,12 @@ impl FmxApp {
                         });
                     });
                     row(ui, tr("option.subtitles"), |ui| {
-                        file_slot(ui, &mut edit.subtitle, &["srt", "ass", "ssa", "vtt"]);
+                        file_slot(
+                            ui,
+                            SUBTITLE,
+                            &mut edit.subtitle,
+                            &["srt", "ass", "ssa", "vtt"],
+                        );
                     });
                     watermark_row(ui, edit, "wm_corner");
                 }
@@ -4224,6 +4165,9 @@ impl FmxApp {
         let p = theme::palette(ui);
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            // As high as its tallest button from the start, so the title and
+            // everything after it share one center line.
+            ui.set_row_height(theme::BUTTON_HEIGHT);
             ui.label(RichText::new(tr("queue.title")).strong().size(16.0));
             let total = self.queue.jobs().len();
             let width = widgets::button_width(
@@ -4715,6 +4659,7 @@ impl FmxApp {
             CompletionSound::Victory => tr("settings.sound_victory"),
             CompletionSound::Custom(_) => tr("settings.sound_custom"),
         };
+        let mut browse = false;
         ComboBox::from_id_salt("completion_sound")
             .selected_text(label_for(&self.settings.completion_sound))
             .show_ui(ui, |ui| {
@@ -4738,9 +4683,9 @@ impl FmxApp {
                         if ui.selectable_label(selected, text).clicked() {
                             if !is_custom_variant {
                                 self.settings.completion_sound = choice;
-                            } else if !currently_custom && let Some(file) = pick_sound_file() {
+                            } else if !currently_custom {
                                 // Picking "Custom file…" asks for the file right away.
-                                self.settings.completion_sound = CompletionSound::Custom(file);
+                                browse = true;
                             }
                         }
                     }
@@ -4761,18 +4706,18 @@ impl FmxApp {
                 self.toolbox.get(External::Ffmpeg).map(Path::to_path_buf),
             );
         }
-        if let CompletionSound::Custom(path) = &mut self.settings.completion_sound
-            && widgets::icon_button(
+        if matches!(self.settings.completion_sound, CompletionSound::Custom(_)) {
+            browse |= widgets::icon_button(
                 ui,
                 icons::FOLDER_OPEN,
                 tr("action.browse"),
                 Kind::Ghost,
                 Size::Regular,
             )
-            .clicked()
-            && let Some(file) = pick_sound_file()
-        {
-            *path = file;
+            .clicked();
+        }
+        if let Some(file) = choose_file(ui, "sound", browse, sound::CUSTOM_EXTENSIONS) {
+            self.settings.completion_sound = CompletionSound::Custom(file);
         }
     }
 
@@ -4786,19 +4731,13 @@ impl FmxApp {
                 .map_or_else(|| code.clone(), |(_, name)| (*name).to_owned()),
         };
         let mut current = self.settings.language.clone();
-        // The closed box keeps room for the flag; the open list draws its own rows.
-        let pad = "\u{2007}\u{2007}\u{2007}";
-        let place = |rect: egui::Rect| {
-            let size = widgets::FLAG_SIZE;
-            let x = if dir::is_rtl() {
-                rect.right() - 8.0 - size.x
-            } else {
-                rect.left() + 8.0
-            };
-            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - size.y / 2.0), size)
-        };
+        // The closed box shows the flag of the chosen language before its name.
+        let chosen = self.settings.language.as_deref();
+        let flag = egui::Atom::paint(widgets::FLAG_SIZE, move |ui, args| {
+            flag_for(ui, args.rect, chosen);
+        });
         let shown = ComboBox::from_id_salt("language")
-            .selected_text(format!("{pad}{}", label(&current)))
+            .selected_text((flag, label(&current)))
             .height(320.0)
             .show_ui(ui, |ui| {
                 dir::menu(ui, |ui| {
@@ -4818,15 +4757,10 @@ impl FmxApp {
         if crate::devshot::wants_menu("language") {
             egui::Popup::open_id(ui.ctx(), shown.response.id.with("popup"));
         }
-        // The closed box shows the flag of the chosen language.
-        flag_for(
-            ui,
-            place(shown.response.rect),
-            self.settings.language.as_deref(),
-        );
         if current != self.settings.language {
             i18n::set_language(current.as_deref());
             self.settings.language = current;
+            self.apply_theme(ui.ctx());
         }
     }
 
@@ -4882,16 +4816,15 @@ impl FmxApp {
                     self.settings.ffmpeg_path = None;
                     self.toolbox = Toolbox::detect(None);
                 }
-                if widgets::icon_button(
+                let browse = widgets::icon_button(
                     ui,
                     icons::FOLDER_OPEN,
                     tr("action.browse"),
                     Kind::Ghost,
                     Size::Regular,
                 )
-                .clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
+                .clicked();
+                if let Some(path) = choose_file(ui, "ffmpeg", browse, &[]) {
                     self.settings.ffmpeg_path = Some(path);
                     self.toolbox = Toolbox::detect(self.settings.ffmpeg_path.as_deref());
                 }
@@ -5379,138 +5312,140 @@ fn welcome_dialog(
     let screen = ctx.content_rect();
     let focus_id = Id::unique("welcome_focus");
     let focus_next = ctx.data(|data| data.get_temp::<usize>(focus_id)) != Some(step);
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(20));
-    let modal = egui::Modal::new(Id::unique("welcome_guide"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width((screen.width() - 64.0).clamp(1.0, 480.0));
-            let p = theme::palette(ui);
-            let mut action = WelcomeAction::None;
-            dir::vertical(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr("welcome.title")).strong());
-                    let width = widgets::button_width(ui, None, tr("welcome.skip"), Size::Regular);
-                    dir::at_end(ui, width, |ui| {
-                        if widgets::button(ui, None, tr("welcome.skip"), Kind::Ghost, Size::Regular)
-                            .clicked()
-                        {
-                            action = WelcomeAction::Finish;
-                        }
-                    });
+    let modal = dialog_box(ctx, "welcome_guide").show(ctx, |ui| {
+        ui.set_width((screen.width() - 64.0).clamp(1.0, 480.0));
+        let p = theme::palette(ui);
+        let mut action = WelcomeAction::None;
+        dir::vertical(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr("welcome.title")).strong());
+                let width = widgets::button_width(ui, None, tr("welcome.skip"), Size::Regular);
+                dir::at_end(ui, width, |ui| {
+                    if widgets::button(ui, None, tr("welcome.skip"), Kind::Ghost, Size::Regular)
+                        .clicked()
+                    {
+                        action = WelcomeAction::Finish;
+                    }
                 });
-                ui.add_space(12.0);
-                let body_height = (screen.height() - 260.0).clamp(60.0, 270.0);
-                ScrollArea::vertical()
-                    .id_salt(("welcome_body", step))
-                    .min_scrolled_height(body_height)
-                    .max_height(body_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_space(8.0);
-                        ui.vertical_centered(|ui| {
-                            // Symbolic artwork is supplementary; the heading names the task.
-                            ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
-                            ui.add_space(12.0);
-                            ui.add(
-                                Label::new(RichText::new(tr(pages[step].0)).size(24.0).strong())
-                                    .wrap(),
-                            );
-                        });
-                        ui.add_space(16.0);
-                        for paragraph in tr(pages[step].1).split("\n\n") {
-                            ui.add(Label::new(paragraph).wrap());
-                            ui.add_space(8.0);
-                        }
-                        if step == pages.len() - 1 {
-                            ui.add_space(4.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(tr("welcome.reassurance"))
-                                        .small()
-                                        .color(p.text_weak),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
-                ui.add_space(12.0);
-                // Outside the scrolling text, so the choice is always in view.
-                if step == pages.len() - 1
-                    && let Some(on) = shell_offer
-                {
-                    line_rows(ui, |ui| {
-                        widgets::pref_row(
-                            ui,
-                            tr("settings.shell_label"),
-                            tr("settings.shell_short"),
-                            |ui| {
-                                widgets::switch(ui, on).on_hover_text(tr("settings.shell_hint"));
-                            },
+            });
+            ui.add_space(12.0);
+            let body_height = (screen.height() - 260.0).clamp(60.0, 270.0);
+            ScrollArea::vertical()
+                .id_salt(("welcome_body", step))
+                .min_scrolled_height(body_height)
+                .max_height(body_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        // Symbolic artwork is supplementary; the heading names the task.
+                        ui.label(RichText::new(pages[step].2).size(48.0).color(p.text_weak));
+                        ui.add_space(12.0);
+                        ui.add(
+                            Label::new(RichText::new(tr(pages[step].0)).size(24.0).strong()).wrap(),
                         );
                     });
-                    ui.add_space(12.0);
-                }
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(trf(
-                            "welcome.progress",
-                            &[("step", &(step + 1).to_string())],
-                        ))
-                        .color(p.text_weak),
+                    ui.add_space(16.0);
+                    for paragraph in tr(pages[step].1).split("\n\n") {
+                        ui.add(Label::new(paragraph).wrap());
+                        ui.add_space(8.0);
+                    }
+                    if step == pages.len() - 1 {
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(tr("welcome.reassurance"))
+                                    .small()
+                                    .color(p.text_weak),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            ui.add_space(12.0);
+            // Outside the scrolling text, so the choice is always in view.
+            if step == pages.len() - 1
+                && let Some(on) = shell_offer
+            {
+                line_rows(ui, |ui| {
+                    widgets::pref_row(
+                        ui,
+                        tr("settings.shell_label"),
+                        tr("settings.shell_short"),
+                        |ui| {
+                            widgets::switch(ui, on).on_hover_text(tr("settings.shell_hint"));
+                        },
                     );
                 });
                 ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    if step > 0 {
-                        let arrow = if dir::is_rtl() {
-                            icons::ARROW_RIGHT
-                        } else {
-                            icons::ARROW_LEFT
-                        };
-                        if widgets::button(
-                            ui,
-                            Some(arrow),
-                            tr("welcome.back"),
-                            Kind::Secondary,
-                            Size::Regular,
-                        )
-                        .clicked()
-                        {
-                            action = WelcomeAction::Back;
-                        }
-                    }
-                    let label = if step == pages.len() - 1 {
-                        "welcome.finish"
+            }
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(trf(
+                        "welcome.progress",
+                        &[("step", &(step + 1).to_string())],
+                    ))
+                    .color(p.text_weak),
+                );
+            });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if step > 0 {
+                    let arrow = if dir::is_rtl() {
+                        icons::ARROW_RIGHT
                     } else {
-                        "welcome.next"
+                        icons::ARROW_LEFT
                     };
-                    let width = widgets::button_width(ui, None, tr(label), Size::Regular);
-                    dir::at_end(ui, width, |ui| {
-                        let response =
-                            widgets::button(ui, None, tr(label), Kind::Primary, Size::Regular);
-                        if focus_next {
-                            response.request_focus();
-                        }
-                        if response.clicked() {
-                            action = if step == pages.len() - 1 {
-                                WelcomeAction::Finish
-                            } else {
-                                WelcomeAction::Next
-                            };
-                        }
-                    });
+                    if widgets::button(
+                        ui,
+                        Some(arrow),
+                        tr("welcome.back"),
+                        Kind::Secondary,
+                        Size::Regular,
+                    )
+                    .clicked()
+                    {
+                        action = WelcomeAction::Back;
+                    }
+                }
+                let label = if step == pages.len() - 1 {
+                    "welcome.finish"
+                } else {
+                    "welcome.next"
+                };
+                let width = widgets::button_width(ui, None, tr(label), Size::Regular);
+                dir::at_end(ui, width, |ui| {
+                    let response =
+                        widgets::button(ui, None, tr(label), Kind::Primary, Size::Regular);
+                    if focus_next {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        action = if step == pages.len() - 1 {
+                            WelcomeAction::Finish
+                        } else {
+                            WelcomeAction::Next
+                        };
+                    }
                 });
             });
-            action
         });
+        action
+    });
     ctx.data_mut(|data| data.insert_temp(focus_id, step));
     modal
+}
+
+/// A small dialog over the dimmed window; all have the same space inside.
+fn dialog_box(ctx: &egui::Context, id: &str) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(20));
+    egui::Modal::new(Id::unique(id)).frame(frame)
 }
 
 fn media_info_dialog(ctx: &egui::Context, dialog: &MediaInfoDialog) -> egui::ModalResponse<()> {
     let screen = ctx.content_rect();
     let width = (screen.width() - 64.0).clamp(1.0, 520.0);
-    egui::Modal::new(Id::unique("media_info_dialog")).show(ctx, |ui| {
+    dialog_box(ctx, "media_info_dialog").show(ctx, |ui| {
         ui.set_width(width);
         dir::vertical(ui, |ui| {
             ui.heading(tr("action.media_info"));
@@ -5519,7 +5454,7 @@ fn media_info_dialog(ctx: &egui::Context, dialog: &MediaInfoDialog) -> egui::Mod
             ui.add_space(8.0);
             ScrollArea::vertical()
                 .id_salt("media_info_body")
-                .max_height((screen.height() - 180.0).max(40.0))
+                .max_height((screen.height() - 204.0).max(40.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     media_info_contents(ui, dialog);
@@ -6178,11 +6113,11 @@ fn accepts_input(kind: InputKind, path: &Path) -> bool {
                 .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str())))
 }
 
-/// Finds supported files without following symlinked directories.
-fn scan_input_folder(root: PathBuf, kind: InputKind) -> Vec<PathBuf> {
+/// Finds up to `limit` supported files without following symlinked directories.
+fn scan_input_folder(root: PathBuf, kind: InputKind, limit: usize) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
+    'folders: while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -6191,13 +6126,13 @@ fn scan_input_folder(root: PathBuf, kind: InputKind) -> Vec<PathBuf> {
             match entry.file_type() {
                 Ok(t) if t.is_dir() => stack.push(path),
                 Ok(t) if (t.is_file() || t.is_symlink()) && accepts_input(kind, &path) => {
-                    found.push(path)
+                    found.push(path);
+                    if found.len() >= limit {
+                        break 'folders;
+                    }
                 }
                 _ => {}
             }
-        }
-        if found.len() >= MAX_SCAN_FILES {
-            break;
         }
     }
     found.sort();
@@ -6352,17 +6287,6 @@ fn first_sentence(text: &str) -> &str {
     }
 }
 
-/// The width of each card in a grid filling the row, `gap` apart.
-fn card_width(ui: &egui::Ui, gap: f32) -> f32 {
-    let available = ui.available_width();
-    let columns = ((available + gap) / (widgets::CARD_SIZE.x + gap))
-        .floor()
-        .max(1.0);
-    ((available - gap * (columns - 1.0)) / columns)
-        .min(widgets::CARD_MAX_WIDTH)
-        .floor()
-}
-
 /// What a preset does, for its card: the tool, and the size limit for images.
 fn preset_summary(preset: &settings::Preset) -> String {
     let tool = preset.tool.label();
@@ -6372,6 +6296,19 @@ fn preset_summary(preset: &settings::Preset) -> String {
         }
         _ => tool.to_owned(),
     }
+}
+
+/// Where a card's ⋮ button goes: at its end edge, on top of the card.
+fn card_actions(ui: &mut egui::Ui, card: egui::Rect, id: &str) -> egui::Ui {
+    const SIDE: f32 = 28.0;
+    let x = dir::mirror_x(card, card.right() - 10.0 - SIDE, SIDE);
+    let rect = egui::Rect::from_min_size(egui::pos2(x, card.top() + 10.0), egui::Vec2::splat(SIDE));
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(dir::leading(Align::Center)),
+    )
 }
 
 /// A card's ⋮ menu, opening under the button and lined up with its end edge
@@ -6933,16 +6870,15 @@ fn download_rows(ui: &mut egui::Ui, d: &mut options::DownloadOptions, best: Opti
                             .char_limit(4096)
                             .desired_width(140.0),
                     );
-                    if widgets::button(
+                    let browse = widgets::button(
                         ui,
                         Some(icons::FOLDER_OPEN),
                         tr("action.browse"),
                         Kind::Secondary,
                         Size::Small,
                     )
-                    .clicked()
-                        && let Some(path) = rfd::FileDialog::new().pick_file()
-                    {
+                    .clicked();
+                    if let Some(path) = choose_file(ui, "cookies", browse, &[]) {
                         d.cookies_file = path.to_string_lossy().into_owned();
                     }
                 },
@@ -7239,10 +7175,32 @@ fn rect_editor(ui: &mut egui::Ui, rect: &mut Rect) {
     }
 }
 
+/// The format, quality and size of a video made from a disc.
+fn disc_video_rows(ui: &mut egui::Ui, opts: &mut Options) {
+    row(ui, tr("option.output_format"), |ui| {
+        combo(
+            ui,
+            "disc_format",
+            &mut opts.disc_video_format,
+            &[
+                VideoFormat::Mp4,
+                VideoFormat::Mkv,
+                VideoFormat::Avi,
+                VideoFormat::Webm,
+                VideoFormat::Mpg,
+            ],
+            |f| f.label().to_owned(),
+        );
+    });
+    quality_row(ui, &mut opts.quality);
+    resolution_row(ui, &mut opts.resolution);
+}
+
 fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {
     row(ui, tr("option.watermark"), |ui| {
         file_slot(
             ui,
+            WATERMARK,
             &mut edit.watermark,
             &["png", "jpg", "jpeg", "webp", "bmp"],
         );
@@ -7256,20 +7214,55 @@ fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {
     });
 }
 
-/// A file picker slot showing the chosen file with a clear button.
-fn file_slot(ui: &mut egui::Ui, slot: &mut Option<PathBuf>, exts: &[&str]) {
-    if widgets::button(
+/// Asks for one file when `clicked` and returns it when it is chosen. `name`
+/// tells the dialogs apart; no `exts` means any file.
+fn choose_file(
+    ui: &egui::Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    clicked: bool,
+    exts: &'static [&'static str],
+) -> Option<PathBuf> {
+    let supported = tr("filter.supported");
+    picker::choose(ui.ctx(), Id::unique(name), clicked, move || {
+        let dialog = rfd::FileDialog::new();
+        if exts.is_empty() {
+            dialog.pick_file()
+        } else {
+            dialog.add_filter(supported, exts).pick_file()
+        }
+    })
+}
+
+/// The "Choose" button of a setting that is a file.
+pub(crate) fn choose_button(
+    ui: &mut egui::Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    exts: &'static [&'static str],
+) -> Option<PathBuf> {
+    let clicked = widgets::button(
         ui,
         Some(icons::FOLDER_OPEN),
         tr("action.choose"),
         Kind::Secondary,
         Size::Small,
     )
-    .clicked()
-        && let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("filter.supported"), exts)
-            .pick_file()
-    {
+    .clicked();
+    choose_file(ui, name, clicked, exts)
+}
+
+/// The file chosen in the dialog called `name`.
+fn take_one(ctx: &egui::Context, name: &str) -> Option<PathBuf> {
+    picker::take(ctx, Id::unique(name))?.pop()
+}
+
+/// A file picker slot showing the chosen file with a clear button.
+fn file_slot(
+    ui: &mut egui::Ui,
+    name: &str,
+    slot: &mut Option<PathBuf>,
+    exts: &'static [&'static str],
+) {
+    if let Some(path) = choose_button(ui, name, exts) {
         *slot = Some(path);
     }
     if let Some(path) = slot.as_ref() {
@@ -7584,20 +7577,13 @@ fn desktop_notification(title: &str, body: &str) {
     }
 }
 
-/// Asks for an audio file to use as the completion sound.
-fn pick_sound_file() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter(tr("settings.sound_custom"), sound::CUSTOM_EXTENSIONS)
-        .pick_file()
-}
-
-/// Powers the computer off (the user opted in and saw a countdown).
 /// Whether a finished queue may power the machine off: something succeeded,
 /// nothing failed or was cancelled, and nothing is still waiting or running.
 fn shutdown_allowed(counts: &crate::queue::Counts) -> bool {
     counts.done > 0 && counts.failed == 0 && counts.running + counts.queued == 0
 }
 
+/// Powers the computer off (the user opted in and saw a countdown).
 fn power_off() {
     let result = if cfg!(windows) {
         spawn_detached("shutdown", ["/s", "/t", "0"])
@@ -7658,8 +7644,8 @@ impl eframe::App for FmxApp {
         self.check_after_done(&ctx);
         self.poll_update(&ctx);
         self.poll_link(&ctx);
-        #[cfg(target_os = "linux")]
-        self.poll_input_picker();
+        self.take_picked_files(&ctx);
+        self.check_files(&ctx);
         self.poll_details();
         let p = theme::palette(ui);
 
@@ -7862,53 +7848,125 @@ mod tests {
         assert_eq!(stacked_files_help("Add files.", false), "Add files.");
     }
 
+    fn test_app(ctx: &egui::Context) -> FmxApp {
+        FmxApp::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            Launch {
+                request: instance::Request::Focus,
+                self_test: true,
+                single_instance: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_file_that_disappears_is_named_and_blocks_the_queue() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.tool = Tool::ToVideo(VideoFormat::Mp4);
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        app.files = vec![clip.clone()];
+        app.check_files(&ctx);
+        assert_eq!(app.input_missing(), None);
+
+        std::fs::remove_file(&clip).unwrap();
+        app.check_files(&ctx);
+        assert_eq!(app.input_missing(), None, "not looked up in every frame");
+        app.files_checked = None;
+        app.check_files(&ctx);
+        let expected = trf("need.file_missing", &[("file", &"clip.mp4")]);
+        assert_eq!(app.input_missing(), Some(expected));
+
+        // Taking the file off the list is enough, without another look.
+        app.files = vec![dir.path().to_path_buf()];
+        assert_eq!(app.input_missing(), None);
+    }
+
+    #[test]
+    fn a_file_deleted_just_before_adding_is_not_queued() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.tool = Tool::ToVideo(VideoFormat::Mp4);
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        app.files = vec![clip.clone()];
+        app.check_files(&ctx);
+        std::fs::remove_file(&clip).unwrap();
+        assert_eq!(app.input_missing(), None, "the last look is still used");
+        app.enqueue(&ctx);
+        assert!(app.queue.jobs().is_empty());
+        assert_eq!(
+            app.files,
+            std::slice::from_ref(&clip),
+            "kept, to be corrected"
+        );
+
+        std::fs::write(&clip, []).unwrap();
+        app.enqueue(&ctx);
+        assert_eq!(app.queue.jobs().len(), 1);
+    }
+
+    /// Waits until the dialog called `name`, which chose `files`, is closed.
+    #[cfg(target_os = "linux")]
+    fn close_dialog(ctx: &egui::Context, name: Id, files: Vec<PathBuf>) {
+        picker::open(ctx, name, || Some(files));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn input_picker_keeps_the_caller_free_and_discards_stale_results() {
-        let (resume, wait) = mpsc::channel();
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            4,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            move || {
-                wait.recv().unwrap();
-                Some(vec![PathBuf::from("photo.png")])
-            },
-        );
-        assert_eq!(picker.poll(4), None);
-        resume.send(()).unwrap();
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(picker.poll(5), Some(None));
+    fn dialogs_of_the_last_batch_do_not_change_the_next_one() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        std::fs::write(&clip, []).unwrap();
+        for (name, kept) in [
+            (Id::unique(SUBTITLE), false),
+            (Id::unique(WATERMARK), false),
+            (Id::unique("sound"), true),
+        ] {
+            let mut app = test_app(&ctx);
+            app.tool = Tool::ToVideo(VideoFormat::Mp4);
+            app.files = vec![clip.clone()];
+            close_dialog(&ctx, name, vec!["chosen".into()]);
+            app.enqueue(&ctx);
+            assert_eq!(app.queue.jobs().len(), 1);
+            assert_eq!(picker::take(&ctx, name).is_some(), kept, "{name:?}");
+        }
+    }
 
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            7,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            || Some(vec![PathBuf::from("photo.png"), PathBuf::from("video.mp4")]),
-        );
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(
-            picker.poll(7),
-            Some(Some(vec![
-                PathBuf::from("photo.png"),
-                PathBuf::from("video.mp4")
-            ]))
-        );
-
-        let (notified, notification) = mpsc::channel();
-        let picker = InputPicker::start(
-            8,
-            Arc::new(move || {
-                let _ = notified.send(());
-            }),
-            || None,
-        );
-        notification.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(picker.poll(8), Some(None));
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_folder_with_too_many_files_is_cut() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (first, last) = (dir.path().join("a.mp4"), dir.path().join("b.mp4"));
+        std::fs::write(&first, []).unwrap();
+        std::fs::write(&last, []).unwrap();
+        for (folder, count, cut) in [
+            (true, MAX_SCAN_FILES, false),
+            (true, MAX_SCAN_FILES + 1, true),
+            (false, MAX_SCAN_FILES + 1, false),
+        ] {
+            // The same file many times stands for a folder full of files.
+            let mut paths = vec![first.clone(); count];
+            paths[count - 1] = last.clone();
+            let mut app = test_app(&ctx);
+            app.toolbox = Toolbox::default();
+            app.tool = Tool::ToVideo(VideoFormat::Mp4);
+            let name = if folder {
+                app.folder_dialog()
+            } else {
+                app.input_dialog()
+            };
+            close_dialog(&ctx, name, paths);
+            app.take_picked_files(&ctx);
+            assert_eq!(app.files.contains(&last), !cut, "{count} files");
+            assert_eq!(app.toasts.len(), usize::from(cut), "{count} files");
+        }
     }
 
     #[test]
@@ -7926,9 +7984,15 @@ mod tests {
         let mut expected = vec![image, video];
         expected.sort();
         assert_eq!(
-            scan_input_folder(dir.path().to_path_buf(), InputKind::Slides),
+            scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 100),
             expected
         );
+        let limited = scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 1);
+        assert_eq!(limited.len(), 1, "never more than the limit");
+        // Both files side by side, too: the limit counts files, not folders.
+        std::fs::write(dir.path().join("second.png"), []).unwrap();
+        let limited = scan_input_folder(dir.path().to_path_buf(), InputKind::Slides, 1);
+        assert_eq!(limited.len(), 1, "never more than the limit");
     }
 
     #[test]
@@ -7981,15 +8045,7 @@ mod tests {
     #[test]
     fn settings_dialog_switches_navigation_between_narrow_and_wide_windows() {
         let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = FmxApp::new(
-            &cc,
-            Launch {
-                request: instance::Request::Focus,
-                self_test: true,
-                single_instance: false,
-            },
-        );
+        let mut app = test_app(&ctx);
         app.show_settings = true;
         theme::apply(&ctx, ThemeChoice::Light, true);
         ctx.enable_accesskit();
@@ -8065,15 +8121,7 @@ mod tests {
         ] {
             for tab in SettingsTab::ALL {
                 let ctx = egui::Context::default();
-                let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-                let mut app = FmxApp::new(
-                    &cc,
-                    Launch {
-                        request: instance::Request::Focus,
-                        self_test: true,
-                        single_instance: false,
-                    },
-                );
+                let mut app = test_app(&ctx);
                 app.show_settings = true;
                 app.settings_tab = tab;
                 theme::apply(&ctx, ThemeChoice::Light, true);
@@ -8117,15 +8165,7 @@ mod tests {
                 Tool::RemoveImageMetadata,
             ] {
                 let ctx = egui::Context::default();
-                let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-                let mut app = FmxApp::new(
-                    &cc,
-                    Launch {
-                        request: instance::Request::Focus,
-                        self_test: true,
-                        single_instance: false,
-                    },
-                );
+                let mut app = test_app(&ctx);
                 app.tool = tool;
                 theme::apply(&ctx, ThemeChoice::Light, true);
                 for _ in 0..4 {

@@ -28,6 +28,7 @@ mod net;
 mod office;
 mod options;
 mod pdfgen;
+mod picker;
 mod plan;
 mod preview;
 mod probe;

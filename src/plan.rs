@@ -1125,17 +1125,7 @@ pub fn build(
                 .orientation
                 .video_filter()
                 .ok_or(PlanError::NoRotation)?;
-            Ok(base()
-                .input(&input.path)
-                .extend(video_encode(
-                    same_format(&input.path),
-                    opts,
-                    &none,
-                    &[filter],
-                    None,
-                ))
-                .output(output)
-                .expect(input.info.duration_s))
+            Ok(with_video_filter(input, output, opts, filter))
         }
         Tool::Delogo => {
             let input = with_video(single(inputs)?)?;
@@ -1148,17 +1138,7 @@ pub fn build(
             let h =
                 r.h.min(input.info.height.map_or(r.h, |fh| fh.saturating_sub(y + 1)));
             let filter = format!("delogo=x={x}:y={y}:w={w}:h={h}");
-            Ok(base()
-                .input(&input.path)
-                .extend(video_encode(
-                    same_format(&input.path),
-                    opts,
-                    &none,
-                    &[filter],
-                    None,
-                ))
-                .output(output)
-                .expect(input.info.duration_s))
+            Ok(with_video_filter(input, output, opts, filter))
         }
         Tool::Speed => speed(single(inputs)?, output, opts),
         Tool::Normalize => {
@@ -1306,6 +1286,17 @@ fn trim(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanError>
     };
     let expected = end.or(input.info.duration_s).map(|stop| stop - start);
     Ok(args.output(output).expect(expected))
+}
+
+/// Encodes a video again, in its own format, through one more filter.
+fn with_video_filter(input: &Input, output: &Path, opts: &Options, filter: String) -> Plan {
+    let format = same_format(&input.path);
+    let none = Edit::default();
+    base()
+        .input(&input.path)
+        .extend(video_encode(format, opts, &none, &[filter], None))
+        .output(output)
+        .expect(input.info.duration_s)
 }
 
 fn compress(input: &Input, output: &Path, opts: &Options) -> Result<Plan, PlanError> {
@@ -1578,6 +1569,11 @@ fn normalized_audio_inputs(inputs: &[Input]) -> Result<String, PlanError> {
         .collect())
 }
 
+/// The outputs of [`normalized_audio_inputs`]: `[a0][a1]…`.
+fn audio_pads(count: usize) -> String {
+    (0..count).map(|i| format!("[a{i}]")).collect()
+}
+
 /// Shared input, codec and output setup for concatenated or mixed audio.
 fn audio_graph(
     inputs: &[Input],
@@ -1599,7 +1595,7 @@ fn audio_graph(
 fn join_audio(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, PlanError> {
     require_count(inputs, 2, false)?;
     let mut graph = normalized_audio_inputs(inputs)?;
-    let pads: String = (0..inputs.len()).map(|i| format!("[a{i}]")).collect();
+    let pads = audio_pads(inputs.len());
     graph.push_str(&format!("{pads}concat=n={}:v=0:a=1[a]", inputs.len()));
     Ok(audio_graph(
         inputs,
@@ -1613,7 +1609,7 @@ fn join_audio(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, P
 fn audio_mix(inputs: &[Input], output: &Path, opts: &Options) -> Result<Plan, PlanError> {
     require_count(inputs, 2, false)?;
     let mut graph = normalized_audio_inputs(inputs)?;
-    let pads: String = (0..inputs.len()).map(|i| format!("[a{i}]")).collect();
+    let pads = audio_pads(inputs.len());
     graph.push_str(&format!(
         "{pads}amix=inputs={}:duration=longest:normalize=0[a]",
         inputs.len()

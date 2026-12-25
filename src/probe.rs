@@ -22,6 +22,13 @@ pub struct MediaInfo {
     pub stream_count: usize,
 }
 
+impl MediaInfo {
+    /// How many pictures the file carries as covers.
+    pub fn cover_count(&self) -> usize {
+        self.streams.iter().filter(|s| s.attached_picture).count()
+    }
+}
+
 /// Structured stream details for the read-only inspector, bounded before rendering.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamInfo {
