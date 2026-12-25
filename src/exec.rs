@@ -736,6 +736,10 @@ fn run_tool(
                     .unwrap_or_default()
                     .as_nanos() as u64;
             }
+            let subtitle = readable_subtitle(opts.edit.subtitle.as_deref())?;
+            if let Some(copy) = &subtitle {
+                job_options.edit.subtitle = Some(copy.path().to_path_buf());
+            }
             let plan = plan::build(tool, &inputs, out, &job_options)?;
             if matches!(tool, Tool::ExtractFrames | Tool::Split) {
                 std::fs::create_dir_all(out).map_err(JobError::Io)?;
@@ -748,6 +752,27 @@ fn run_tool(
             Ok(())
         }
     }
+}
+
+/// A UTF-8 copy of a subtitle file in an old encoding, which ffmpeg takes for
+/// UTF-8. None when the file can be used as it is.
+fn readable_subtitle(path: Option<&Path>) -> Result<Option<tempfile::NamedTempFile>, JobError> {
+    const TEXT_SUBTITLES: [&str; 4] = ["srt", "ass", "ssa", "vtt"];
+    let Some(path) = path else { return Ok(None) };
+    let ext = office::extension(path);
+    if !TEXT_SUBTITLES.contains(&ext.as_str()) {
+        return Ok(None);
+    }
+    let text = office::read_text(path).map_err(JobError::Office)?;
+    if std::fs::read(path).map_err(JobError::Io)? == text.as_bytes() {
+        return Ok(None);
+    }
+    let copy = tempfile::Builder::new()
+        .suffix(&format!(".{ext}"))
+        .tempfile()
+        .map_err(JobError::Io)?;
+    std::fs::write(copy.path(), text).map_err(JobError::Io)?;
+    Ok(Some(copy))
 }
 
 /// Renders a document to PDF natively. Old binary .doc/.ppt files need

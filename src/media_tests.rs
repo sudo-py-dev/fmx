@@ -255,3 +255,29 @@ fn sound_keeps_its_rate_and_every_format_takes_every_rate() {
     }
     bench.finish();
 }
+
+#[test]
+fn old_hebrew_subtitles_stay_readable() {
+    let Some(mut bench) = Bench::new() else {
+        return;
+    };
+    let line = "שלום לכולם וברוכים הבאים לסרט הישן שלנו";
+    let text = format!("1\n00:00:00,000 --> 00:00:01,000\n{line}\n");
+    let srt = bench.dir.path().join("old.srt");
+    std::fs::write(&srt, encoding_rs::WINDOWS_1255.encode(&text).0).unwrap();
+    let video = bench.make("film.mp4", &[&VIDEO, &PLAIN]);
+    let mut opts = Options::default();
+    opts.edit.subtitle = Some(srt);
+    let out = tempfile::tempdir().unwrap();
+    let files = [video];
+    let mut claimed = HashSet::new();
+    let mut go = |tool, files: &[PathBuf]| {
+        run(&bench.toolbox, tool, files, &opts, out.path(), &mut claimed).unwrap()
+    };
+    let titled = go(Tool::AddSubtitles, &files);
+    let read = go(Tool::ExtractSubtitles, &titled);
+    let read = std::fs::read(&read[0]).unwrap();
+    assert!(String::from_utf8_lossy(&read).contains(line));
+    bench.go(Tool::ToVideo(VideoFormat::Mp4), &[&files[0]], &opts);
+    bench.finish();
+}
