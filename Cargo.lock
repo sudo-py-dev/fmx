@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "fmx"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "calamine",
  "chardetng",
