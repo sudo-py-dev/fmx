@@ -598,6 +598,7 @@
   "grid.no_results": "لا توجد أداة تطابق بحثك.",
   "error.bad_document": "تعذّرت قراءة المستند: {detail}",
   "error.document_too_large": "هذا الملف أكبر من أن يقرأه FMX.",
+  "error.table_too_large": "هذا الجدول أكبر من أن يتسع له ملف PDF واحد. قسّمه إلى جداول أصغر وحاول مرة أخرى.",
   "error.legacy_office": "تحتاج الملفات القديمة من نوع .{ext} إلى LibreOffice. احفظ الملف بصيغة .docx أو .pptx أو .xlsx، أو ثبّت LibreOffice.",
   "action.add_more": "إضافة المزيد من الملفات…",
   "action.add_more_folders": "إضافة المزيد من المجلدات…",

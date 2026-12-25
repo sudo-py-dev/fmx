@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::i18n::tr;
 use crate::pdftext::{Fonts, Line, direction, line_text, runs_width};
 use crate::pdfwrite::{Glyphs, write_pdf};
 
@@ -19,17 +20,9 @@ const CELL_PAD: f32 = 4.0;
 const ITALIC_SKEW: f32 = 0.2;
 // Include absent cells: ragged tables are rendered as rectangular grids.
 const MAX_TABLE_COLUMNS: usize = 256;
-const MAX_TABLE_ROWS: usize = 100_000;
-const MAX_TABLE_CELLS: usize = 100_000;
-const MAX_TABLE_BUFFER_BYTES: usize = 32 << 20;
-
-fn table_limit_error() -> PdfError {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "PDF table rendering limit exceeded",
-    )
-    .into()
-}
+const MAX_TABLE_ROWS: usize = 500_000;
+const MAX_TABLE_CELLS: usize = 500_000;
+const MAX_TABLE_BUFFER_BYTES: usize = 128 << 20;
 
 /// Check the entire document before any rectangular scans or allocations.
 fn check_tables(blocks: &[Block]) -> Result<(), PdfError> {
@@ -37,14 +30,14 @@ fn check_tables(blocks: &[Block]) -> Result<(), PdfError> {
     for block in blocks {
         if let Block::Table(rows) = block {
             if rows.len() > MAX_TABLE_ROWS {
-                return Err(table_limit_error());
+                return Err(PdfError::TooLarge);
             }
             let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
             if cols > MAX_TABLE_COLUMNS {
-                return Err(table_limit_error());
+                return Err(PdfError::TooLarge);
             }
-            let cells = rows.len().checked_mul(cols).ok_or_else(table_limit_error)?;
-            remaining = remaining.checked_sub(cells).ok_or_else(table_limit_error)?;
+            let cells = rows.len().checked_mul(cols).ok_or(PdfError::TooLarge)?;
+            remaining = remaining.checked_sub(cells).ok_or(PdfError::TooLarge)?;
         }
     }
     Ok(())
@@ -83,7 +76,19 @@ pub enum Block {
 #[derive(Debug)]
 pub enum PdfError {
     Font,
+    /// More table cells than one PDF can hold.
+    TooLarge,
     Io(std::io::Error),
+}
+
+impl From<PdfError> for std::io::Error {
+    fn from(e: PdfError) -> Self {
+        match e {
+            PdfError::Io(e) => e,
+            PdfError::Font => Self::other("the PDF font could not be read"),
+            PdfError::TooLarge => Self::other(tr("error.table_too_large")),
+        }
+    }
 }
 
 impl From<std::io::Error> for PdfError {
@@ -390,7 +395,7 @@ impl<'f> Layout<'f> {
                 self.row_part(&cells, &widths, from, max_lines, rtl);
                 // Completed page streams must not accumulate without a bound.
                 if self.completed_bytes.saturating_add(self.page.len()) > MAX_TABLE_BUFFER_BYTES {
-                    return Err(table_limit_error());
+                    return Err(PdfError::TooLarge);
                 }
             }
         }
@@ -499,22 +504,22 @@ mod tests {
 
     #[test]
     fn rejects_ragged_expansion_without_replacing_output() {
-        // About 1 KB of CSV would otherwise expand to 100,200 cells.
-        let csv = format!("{}\n{}", ",".repeat(199), "x\n".repeat(500));
+        // About 5 KB of CSV would otherwise expand to 500,200 cells.
+        let csv = format!("{}\n{}", ",".repeat(199), "x\n".repeat(2_500));
         let rows = crate::office::parse_delimited(&csv, ',');
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("existing.pdf");
         std::fs::write(&out, b"existing").unwrap();
-        assert!(
-            matches!(render(&[Block::Table(rows)], &out), Err(PdfError::Io(e))
-            if e.kind() == std::io::ErrorKind::InvalidData)
-        );
+        assert!(matches!(
+            render(&[Block::Table(rows)], &out),
+            Err(PdfError::TooLarge)
+        ));
         assert_eq!(std::fs::read(out).unwrap(), b"existing");
     }
 
     #[test]
     fn table_limits_include_all_tables_and_empty_rows() {
-        let table = Block::Table(vec![vec![String::new(); 100]; 500]);
+        let table = Block::Table(vec![vec![String::new(); 100]; 2_500]);
         assert!(check_tables(&[table.clone(), table.clone()]).is_ok());
         assert!(check_tables(&[table.clone(), table.clone(), table]).is_err());
         assert!(check_tables(&[Block::Table(vec![vec![]; MAX_TABLE_ROWS + 1])]).is_err());

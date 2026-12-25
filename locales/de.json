@@ -398,6 +398,7 @@
   "grid.no_results": "Kein Werkzeug passt zur Suche.",
   "error.bad_document": "Das Dokument konnte nicht gelesen werden: {detail}",
   "error.document_too_large": "Diese Datei ist zu groß für FMX.",
+  "error.table_too_large": "Diese Tabelle ist zu groß für eine einzelne PDF. Teilen Sie sie in kleinere Tabellen auf und versuchen Sie es erneut.",
   "error.legacy_office": "Alte .{ext}-Dateien benötigen LibreOffice. Als .docx/.pptx/.xlsx speichern oder LibreOffice installieren.",
   "action.add_more": "Weitere Dateien…",
   "action.add_more_folders": "Weitere Ordner…",

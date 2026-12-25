@@ -760,10 +760,7 @@ fn office_to_pdf(spec: &JobSpec, toolbox: &Toolbox, cancel: &AtomicBool) -> Resu
         return office(spec, toolbox, cancel);
     }
     let blocks = office::read_document(input).map_err(JobError::Office)?;
-    pdfgen::render(&blocks, &spec.output).map_err(|e| match e {
-        pdfgen::PdfError::Io(e) => JobError::Io(e),
-        pdfgen::PdfError::Font => JobError::Io(std::io::Error::other("font")),
-    })
+    pdfgen::render(&blocks, &spec.output).map_err(|e| JobError::Io(e.into()))
 }
 
 /// Converts natively when FMX reads the input and writes the format (see

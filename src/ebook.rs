@@ -76,10 +76,7 @@ pub fn write(
                 blocks.push(Block::Heading(1, title.clone()));
             }
             blocks.extend(book.blocks.iter().cloned());
-            pdfgen::render(&blocks, output).map_err(|e| match e {
-                pdfgen::PdfError::Io(e) => e,
-                pdfgen::PdfError::Font => io::Error::other("the PDF font could not be read"),
-            })
+            pdfgen::render(&blocks, output).map_err(io::Error::from)
         }
         EbookFormat::Mobi | EbookFormat::Azw3 => Err(io::Error::other("needs Calibre")),
     }

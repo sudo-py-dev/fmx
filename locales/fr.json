@@ -398,6 +398,7 @@
   "grid.no_results": "Aucun outil ne correspond à votre recherche.",
   "error.bad_document": "Impossible de lire le document : {detail}",
   "error.document_too_large": "Ce fichier est trop volumineux pour FMX.",
+  "error.table_too_large": "Ce tableau est trop grand pour un seul PDF. Divisez-le en tableaux plus petits et réessayez.",
   "error.legacy_office": "Les anciens fichiers .{ext} nécessitent LibreOffice. Enregistrez-le en .docx/.pptx/.xlsx ou installez LibreOffice.",
   "action.add_more": "Ajouter des fichiers…",
   "action.add_more_folders": "Ajouter des dossiers…",

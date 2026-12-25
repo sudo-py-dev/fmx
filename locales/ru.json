@@ -398,6 +398,7 @@
   "grid.no_results": "По вашему запросу ничего не найдено.",
   "error.bad_document": "Не удалось прочитать документ: {detail}",
   "error.document_too_large": "Этот файл слишком велик для FMX.",
+  "error.table_too_large": "Эта таблица слишком велика для одного PDF. Разделите её на таблицы поменьше и повторите попытку.",
   "error.legacy_office": "Для старых файлов .{ext} нужен LibreOffice. Сохраните файл в формате .docx/.pptx/.xlsx или установите LibreOffice.",
   "action.add_more": "Добавить ещё файлы…",
   "action.add_more_folders": "Добавить ещё папки…",

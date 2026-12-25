@@ -398,6 +398,7 @@
   "grid.no_results": "לא נמצאו כלים שמתאימים לחיפוש.",
   "error.bad_document": "לא ניתן לקרוא את המסמך: {detail}",
   "error.document_too_large": "הקובץ גדול מדי עבור FMX.",
+  "error.table_too_large": "הטבלה גדולה מדי עבור PDF אחד. חלקו אותה לטבלאות קטנות יותר ונסו שוב.",
   "error.legacy_office": "קובצי ‎.{ext} ישנים דורשים LibreOffice. יש לשמור את הקובץ כ-docx/pptx/xlsx, או להתקין LibreOffice.",
   "action.add_more": "הוספת קבצים נוספים…",
   "action.add_more_folders": "הוספת תיקיות נוספות…",
