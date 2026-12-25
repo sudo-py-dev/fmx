@@ -379,6 +379,31 @@ mod tests {
         assert!(missing.is_empty(), "missing locale keys: {missing:?}");
     }
 
+    /// The code of a source file that ends up in the app: no comments, and no
+    /// `#[cfg(test)]` items, which end at the first line that closes them.
+    fn app_code(source: &str) -> String {
+        let mut code = String::with_capacity(source.len());
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test") {
+                lines.by_ref().find(|line| line.starts_with('}'));
+            } else if !line.trim_start().starts_with("//") {
+                code.push_str(line);
+                code.push('\n');
+            }
+        }
+        code
+    }
+
+    #[test]
+    fn app_code_has_no_tests_and_no_comments() {
+        let source = "fn a() {\n    // tr(\"old\")\n    tr(\"shown\");\n}\n\
+            #[cfg(all(test, unix))]\nmod tests {\n    fn b() {\n        tr(\"tested\");\n    }\n}\n\
+            fn c() {}\n";
+        let expected = "fn a() {\n    tr(\"shown\");\n}\nfn c() {}\n";
+        assert_eq!(app_code(source), expected);
+    }
+
     /// A text nobody shows is work for every translator.
     #[test]
     fn every_text_is_used_somewhere() {
@@ -388,7 +413,7 @@ mod tests {
         sources.push(std::path::Path::new(dir).join("i18n.rs"));
         let code: String = sources
             .iter()
-            .map(|path| std::fs::read_to_string(path).expect("source file"))
+            .map(|path| app_code(&std::fs::read_to_string(path).expect("source file")))
             .collect();
         let used: HashSet<&str> = code.split('"').collect();
         let unused: Vec<_> = catalogs()[FALLBACK]
