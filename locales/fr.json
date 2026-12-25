@@ -431,6 +431,7 @@
   "need.device": "Indiquez le lecteur pour continuer.",
   "need.drive_missing": "Aucun lecteur à {path}. Branchez-en un ou choisissez un autre lecteur.",
   "need.file_missing": "« {file} » a été déplacé ou supprimé. Retirez-le de la liste ou ajoutez-le à nouveau.",
+  "need.disk": "En attente du disque…",
   "preview.add_file_first": "Ajoutez une vidéo à l’étape 1 pour la voir ici.",
   "preview.same_for_all": "Les mêmes réglages s’appliquent à tous les fichiers de la liste.",
   "preview.set_start_hint": "Le passage gardé commence à l’image affichée.",

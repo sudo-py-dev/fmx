@@ -431,6 +431,7 @@
   "need.device": "Geben Sie das Laufwerk an, um fortzufahren.",
   "need.drive_missing": "Kein Laufwerk unter {path}. Schließen Sie eines an oder wählen Sie ein anderes Laufwerk.",
   "need.file_missing": "„{file}“ wurde verschoben oder gelöscht. Entfernen Sie die Datei aus der Liste oder fügen Sie sie erneut hinzu.",
+  "need.disk": "Warten auf den Datenträger…",
   "preview.add_file_first": "Fügen Sie in Schritt 1 ein Video hinzu, um es hier zu sehen.",
   "preview.same_for_all": "Für alle Dateien der Liste gelten dieselben Einstellungen.",
   "preview.set_start_hint": "Der behaltene Teil beginnt beim aktuellen Bild.",

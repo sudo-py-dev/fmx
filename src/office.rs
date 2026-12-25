@@ -1206,7 +1206,7 @@ mod tests {
         // Serial 46000 is 9 December 2025.
         for (col, (value, format)) in [
             (46_000.0, "dd/mm/yyyy"),
-            (46_000.5625, "dd/mm/yyyy hh:mm"),
+            (46_000.562_5, "dd/mm/yyyy hh:mm"),
             (0.5625, "hh:mm"),
             (1.25, "[h]:mm:ss"),
             (0.25, "0%"),

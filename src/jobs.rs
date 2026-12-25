@@ -367,6 +367,19 @@ pub fn fresh_output(spec: &JobSpec, allocator: &mut OutputAllocator<'_>) -> Path
     allocator.allocate(dir, &stem, "", ext.as_deref(), Path::exists)
 }
 
+/// Names for jobs that are tried again. One whose name is taken by now (a file
+/// appeared after it was queued, or a newer job took it) gets a fresh name, so
+/// Retry cannot hit the same collision forever.
+pub fn fresh_outputs<I>(
+    jobs: Vec<(I, JobSpec)>,
+    mut claimed: HashSet<PathBuf>,
+) -> Vec<(I, PathBuf)> {
+    let mut allocator = OutputAllocator::new(&mut claimed);
+    jobs.into_iter()
+        .map(|(id, spec)| (id, fresh_output(&spec, &mut allocator)))
+        .collect()
+}
+
 /// A path in lower case. It stays a path, so "a/./b" still equals "a/b".
 fn fold_case(path: &Path) -> PathBuf {
     path.to_string_lossy().to_lowercase().into()

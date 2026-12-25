@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -19,6 +19,7 @@ use crate::catalog::{
 use crate::diagnostics;
 use crate::dir;
 use crate::disc;
+use crate::disk;
 use crate::docs;
 use crate::download;
 use crate::exec;
@@ -245,10 +246,15 @@ pub struct FmxApp {
     toolbox: Toolbox,
     tool: Tool,
     files: Vec<PathBuf>,
-    /// The first added file that is gone, as of the last look at the disk.
-    missing_file: Option<PathBuf>,
-    /// When the disk was last asked, and how many files there were.
-    files_checked: Option<(Instant, usize)>,
+    /// Files on their way into the list.
+    adding: disk::Line<(), files::Added>,
+    /// Jobs on their way into the queue.
+    planning: disk::Line<planning::Claimed, planning::Planned>,
+    /// What the last look at the disk found.
+    look: files::Look,
+    looking: disk::Line<(), files::Look>,
+    /// When the disk was last asked, and about what.
+    files_checked: Option<(Instant, files::LookKey)>,
     /// Changes when files of an open dialog are no longer wanted.
     input_generation: u64,
     url: String,
@@ -387,12 +393,16 @@ impl FmxApp {
             tracing::warn!("ffmpeg not found; media tools are disabled");
         }
         let (probe_tx, probe_rx) = mpsc::channel();
+        let notifier: Notifier = Arc::new(move || ctx.request_repaint());
         let mut app = Self {
             tool: settings.last_tool,
             queue: Queue::new(),
             toolbox,
             files: Vec::new(),
-            missing_file: None,
+            adding: disk::Line::new(Arc::clone(&notifier)),
+            planning: disk::Line::new(Arc::clone(&notifier)),
+            look: files::Look::default(),
+            looking: disk::Line::new(Arc::clone(&notifier)),
             files_checked: None,
             input_generation: 0,
             url: String::new(),
@@ -438,7 +448,7 @@ impl FmxApp {
             done_before_run: 0,
             run_stopped: false,
             shutdown_at: None,
-            notifier: Arc::new(move || ctx.request_repaint()),
+            notifier,
             update: UpdateState::Idle,
             debug_logging: diagnostics::debug_enabled(),
             self_test_frames: None,
@@ -550,8 +560,11 @@ impl FmxApp {
             app.handle_request(&cc.egui_ctx, request);
         }
         #[cfg(debug_assertions)]
+        app.wait_for_disk(&cc.egui_ctx);
+        #[cfg(debug_assertions)]
         if crate::devshot::wants_enqueue() && app.can_enqueue() {
             app.enqueue(&cc.egui_ctx);
+            app.wait_for_disk(&cc.egui_ctx);
             if crate::devshot::wants_running() && app.tool == Tool::Record {
                 // The longest recorder detail: time, size and the frame warning.
                 let detail = trf(
@@ -583,104 +596,23 @@ impl FmxApp {
             instance::Request::Focus => {}
             instance::Request::Tool { tool, files } => {
                 self.select_tool(tool);
-                self.add_files(files);
+                self.add_files(files, true, ctx);
             }
-            instance::Request::Open(files) => {
-                // Pick a tool for the files when the current one doesn't take them.
-                if let Some(tool) = files
-                    .first()
-                    .filter(|f| !self.accepts(f))
-                    .and_then(|f| shell::default_tool(f))
-                {
-                    self.select_tool(tool);
-                }
-                self.add_files(files);
-                self.in_editor = !self.files.is_empty();
-            }
+            instance::Request::Open(files) => self.open_files(files, ctx),
             instance::Request::Convert { target, files } => {
                 // No clip, crop or watermark: those were set for some other files.
                 let options = Options {
                     edit: Edit::default(),
                     ..self.settings.options.clone()
                 };
-                self.quick_convert(files, &options, |file| shell::tool_for(&target, file));
+                self.quick_convert(files, options, ctx, move |file| {
+                    shell::tool_for(&target, file)
+                });
             }
-            instance::Request::Preset { id, files } => self.run_preset(id, files),
+            instance::Request::Preset { id, files } => self.run_preset(id, files, ctx),
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    }
-
-    /// Runs a saved preset on `files` (see `quick_convert`).
-    fn run_preset(&mut self, id: u32, files: Vec<PathBuf>) {
-        let Some(preset) = self.settings.preset(id).cloned() else {
-            self.toasts.push(ToastKind::Error, tr("preset.missing"));
-            return;
-        };
-        // Format presets are app-wide, not part of a saved preset.
-        let options = Options {
-            image_presets: self.settings.options.image_presets.clone(),
-            ..preset.options
-        };
-        self.quick_convert(files, &options, |file| {
-            preset_takes(preset.tool, file).then_some(preset.tool)
-        });
-    }
-
-    /// A right-click conversion: queues each of `files` with the tool `tool_for`
-    /// picks for it and `options`, and starts at once, leaving whatever is
-    /// open in the editor alone.
-    fn quick_convert(
-        &mut self,
-        files: Vec<PathBuf>,
-        options: &Options,
-        tool_for: impl Fn(&Path) -> Option<Tool>,
-    ) {
-        let mut by_tool: Vec<(Tool, Vec<PathBuf>)> = Vec::new();
-        let mut skipped = 0usize;
-        for file in files {
-            match tool_for(&file).filter(|_| file.is_file()) {
-                Some(tool) => match by_tool.iter_mut().find(|(t, _)| *t == tool) {
-                    Some((_, list)) => list.push(file),
-                    None => by_tool.push((tool, vec![file])),
-                },
-                None => skipped += 1,
-            }
-        }
-        let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
-        let mut queued = 0usize;
-        for (tool, files) in by_tool {
-            if let Some(reason) = self.unavailable_reason(tool) {
-                self.toasts.push(ToastKind::Error, reason);
-                continue;
-            }
-            let selection = Selection {
-                tool,
-                files: &files,
-                url: "",
-                output_dir: self.settings.output_dir.as_deref(),
-                options,
-            };
-            match plan_jobs(&selection, &mut claimed) {
-                Ok(specs) => {
-                    queued += specs.len();
-                    for spec in specs {
-                        self.queue.push_titled(spec, None);
-                    }
-                }
-                Err(e) => self.toasts.push(ToastKind::Error, e.to_string()),
-            }
-        }
-        // The queue shows the new jobs; no notice needed.
-        if queued > 0 {
-            self.queue.is_running = true;
-        }
-        if skipped > 0 {
-            self.toasts.push(
-                ToastKind::Error,
-                trf("notice.skipped", &[("count", &skipped)]),
-            );
-        }
     }
 
     /// Keeps the right-click menu pointing at this FMX in its language. In the
@@ -733,15 +665,16 @@ impl FmxApp {
 
     /// Opens a preset's tool with its settings, or runs it at once on the files
     /// already added when they all fit it.
-    fn use_preset(&mut self, id: u32) {
+    fn use_preset(&mut self, id: u32, ctx: &egui::Context) {
         let Some(preset) = self.settings.preset(id).cloned() else {
             return;
         };
-        let files_fit =
-            !self.files.is_empty() && self.files.iter().all(|f| preset_takes(preset.tool, f));
+        let files_fit = !self.files.is_empty()
+            && self.look.missing.is_none()
+            && self.files.iter().all(|f| preset_takes(preset.tool, f));
         if files_fit {
             let files = std::mem::take(&mut self.files);
-            self.run_preset(id, files);
+            self.run_preset(id, files, ctx);
             self.in_editor = false;
             return;
         }
@@ -843,99 +776,6 @@ impl FmxApp {
             .then(|| trf("availability.no_encoder", &[("encoder", &encoder)]))
     }
 
-    fn accepts(&self, path: &Path) -> bool {
-        accepts_input(self.tool.input_kind(), path)
-    }
-
-    fn add_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        let mut known: HashSet<PathBuf> = self.files.iter().cloned().collect();
-        let mut skipped = 0usize;
-        let mut added = Vec::new();
-        for path in paths {
-            if !self.accepts(&path) {
-                skipped += 1;
-            } else if known.insert(path.clone()) {
-                added.push(path.clone());
-                self.files.push(path);
-            }
-        }
-        self.probe_details(added);
-        if skipped > 0 {
-            self.toasts.push(
-                ToastKind::Error,
-                trf("notice.skipped", &[("count", &skipped)]),
-            );
-        }
-    }
-
-    /// Records the size of new files and finds media lengths in the background.
-    fn probe_details(&mut self, added: Vec<PathBuf>) {
-        self.probe_generation = self.probe_generation.wrapping_add(1);
-        let generation = self.probe_generation;
-        for path in &added {
-            let bytes = std::fs::metadata(path)
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|m| m.len());
-            self.details.insert(
-                path.clone(),
-                FileDetails {
-                    bytes,
-                    duration: None,
-                    info: None,
-                    probed: false,
-                    generation,
-                },
-            );
-        }
-        let Some(ffmpeg) = self.toolbox.get(External::Ffmpeg) else {
-            for path in &added {
-                if let Some(detail) = self.details.get_mut(path) {
-                    detail.probed = true;
-                }
-            }
-            return;
-        };
-        for path in added.iter().skip(MAX_PROBED_FILES) {
-            if let Some(detail) = self.details.get_mut(path) {
-                detail.probed = true;
-            }
-        }
-        if !matches!(self.tool.input_kind(), InputKind::Media | InputKind::Slides)
-            || added.is_empty()
-        {
-            return;
-        }
-        let ffmpeg = ffmpeg.to_path_buf();
-        let (tx, notify) = (self.probe_tx.clone(), Arc::clone(&self.notifier));
-        std::thread::spawn(move || {
-            for path in added.into_iter().take(MAX_PROBED_FILES) {
-                let info = ffmpeg::probe(&ffmpeg, &path, None).ok();
-                if tx.send((generation, path, info)).is_err() {
-                    return;
-                }
-                notify();
-            }
-        });
-    }
-
-    fn poll_details(&mut self) {
-        while let Ok((generation, path, info)) = self.probe_rx.try_recv() {
-            if let Some(d) = self.details.get_mut(&path)
-                && d.generation == generation
-            {
-                d.duration = info.as_ref().and_then(|i| i.duration_s);
-                d.info = info;
-                d.probed = true;
-            }
-        }
-        let visible: HashSet<_> = self.files.iter().collect();
-        self.details.retain(|path, _| visible.contains(path));
-        if self.tool == Tool::EditTags {
-            self.tag_editor.sync(&self.files, &self.details);
-        }
-    }
-
     fn invalidate_input_picker(&mut self) {
         self.input_generation = self.input_generation.wrapping_add(1);
     }
@@ -993,73 +833,6 @@ impl FmxApp {
         picker::open(ctx, self.input_dialog(), pick);
     }
 
-    fn enqueue(&mut self, ctx: &egui::Context) {
-        if self.tool == Tool::MediaInfo {
-            return;
-        }
-        // The last look can be old: the window sleeps when nothing happens.
-        self.look_for_files();
-        if let Some(reason) = self.input_missing() {
-            self.toasts.push(ToastKind::Error, reason);
-            return;
-        }
-        let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
-        let device = [PathBuf::from(self.settings.cd_device.trim())];
-        let files: &[PathBuf] = if self.tool.input_kind() == InputKind::Device {
-            &device
-        } else {
-            &self.files
-        };
-        let selection = Selection {
-            tool: self.tool,
-            files,
-            url: &self.url,
-            output_dir: self.settings.output_dir.as_deref(),
-            options: &self.settings.options,
-        };
-        let planned = if self.tool == Tool::EditTags {
-            self.tag_editor.sync(&self.files, &self.details);
-            self.tag_editor.plan(&selection, &mut claimed)
-        } else {
-            plan_jobs(&selection, &mut claimed)
-        };
-        match planned {
-            Ok(specs) => {
-                // Downloads are listed under the video's title once it is known.
-                let title = match self.link.as_ref().map(|l| (&l.url, &l.state)) {
-                    Some((url, LinkState::Ready(info)))
-                        if self.tool == Tool::Download && *url == self.url.trim() =>
-                    {
-                        Some(info.title.clone()).filter(|t| !t.is_empty())
-                    }
-                    _ => None,
-                };
-                specs
-                    .into_iter()
-                    .for_each(|s| self.queue.push_titled(s, title.clone()));
-                // A dialog still open for these files must not change the next ones.
-                picker::forget(ctx, [SUBTITLE, WATERMARK].map(Id::unique));
-                self.files.clear();
-                self.invalidate_input_picker();
-                self.tag_editor = tag_editor::TagEditor::default();
-                self.url.clear();
-                self.settings.options.edit = Edit::default();
-                // Back to the tools, where the queue shows the new jobs.
-                self.in_editor = false;
-                // "Start recording" and "Download" mean now; everything else waits for Start.
-                if self.settings.start_on_add
-                    || matches!(
-                        self.tool,
-                        Tool::Record | Tool::RecordAudio | Tool::Screenshot | Tool::Download
-                    )
-                {
-                    self.queue.is_running = true;
-                }
-            }
-            Err(e) => self.toasts.push(ToastKind::Error, e.to_string()),
-        }
-    }
-
     fn can_enqueue(&self) -> bool {
         self.tool != Tool::MediaInfo && self.blocker().is_none()
     }
@@ -1067,6 +840,7 @@ impl FmxApp {
     /// What is still missing before the tool can run, in plain words.
     fn blocker(&self) -> Option<String> {
         self.unavailable_reason(self.tool)
+            .or_else(|| self.disk_is_busy().then(|| tr("need.disk").to_owned()))
             .or_else(|| self.input_missing())
             .or_else(|| self.options_error())
     }
@@ -1110,7 +884,7 @@ impl FmxApp {
             }
             InputKind::Capture => None,
             _ => {
-                if let Some(missing) = &self.missing_file
+                if let Some(missing) = &self.look.missing
                     && self.files.contains(missing)
                 {
                     return Some(trf("need.file_missing", &[("file", &file_name(missing))]));
@@ -1130,28 +904,6 @@ impl FmxApp {
         }
     }
 
-    /// Looks whether the added files are still there: when the list changes,
-    /// and once a second, not in every frame. Files can be on a slow disk.
-    fn check_files(&mut self, ctx: &egui::Context) {
-        let count = self.files.len();
-        let fresh = self
-            .files_checked
-            .is_some_and(|(at, n)| n == count && at.elapsed() < FILE_CHECK_EVERY);
-        if fresh {
-            return;
-        }
-        self.look_for_files();
-        if self.missing_file.is_some() {
-            // Notice when the file comes back, too.
-            ctx.request_repaint_after(FILE_CHECK_EVERY);
-        }
-    }
-
-    fn look_for_files(&mut self) {
-        self.missing_file = self.files.iter().find(|p| !p.exists()).cloned();
-        self.files_checked = Some((Instant::now(), self.files.len()));
-    }
-
     /// How many jobs the main action will add.
     fn job_count(&self) -> usize {
         match (self.tool.input_kind(), self.tool.arity()) {
@@ -1168,10 +920,13 @@ impl FmxApp {
             // Downloads have no source file; they go to the Downloads folder.
             (None, Tool::Download) => tr("ready.in_downloads").to_owned(),
             // Recordings and screenshots have no source either.
-            (None, tool) => match jobs::default_output_dir(tool) {
-                Some(dir) => trf("ready.in_folder", &[("folder", &file_name(&dir))]),
-                None => tr("ready.beside_source").to_owned(),
+            (None, tool) if tool.input_kind() == InputKind::Capture => match &self.look.folder {
+                Some((of, dir)) if *of == tool => {
+                    trf("ready.in_folder", &[("folder", &file_name(dir))])
+                }
+                _ => return tr("need.disk").to_owned(),
             },
+            _ => tr("ready.beside_source").to_owned(),
         };
         match self.job_count() {
             1 => trf("ready.summary_one", &[("where", &place)]),
@@ -1188,10 +943,7 @@ impl FmxApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.add_files(dropped);
-            if !self.files.is_empty() {
-                self.in_editor = true;
-            }
+            self.add_files(dropped, true, ctx);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&ADD_FILES)) {
             self.pick_files(ctx);
@@ -1261,7 +1013,7 @@ impl FmxApp {
     /// Handles the files chosen in the dialogs that no single control owns.
     fn take_picked_files(&mut self, ctx: &egui::Context) {
         if let Some(paths) = picker::take(ctx, self.input_dialog()) {
-            self.add_files(paths);
+            self.add_files(paths, false, ctx);
         }
         if let Some(mut paths) = picker::take(ctx, self.folder_dialog()) {
             if paths.len() > MAX_SCAN_FILES {
@@ -1270,68 +1022,13 @@ impl FmxApp {
                 self.toasts
                     .push(ToastKind::Error, trf("notice.scan_limit", &count));
             }
-            self.add_files(paths);
+            self.add_files(paths, false, ctx);
         }
         if let Some(path) = take_one(ctx, SAVE_LIST) {
-            self.save_task_list(&path);
+            self.save_task_list(path, ctx);
         }
         if let Some(path) = take_one(ctx, LOAD_LIST) {
-            self.load_task_list(&path);
-        }
-    }
-
-    fn save_task_list(&mut self, path: &Path) {
-        let specs: Vec<&JobSpec> = self
-            .queue
-            .jobs()
-            .iter()
-            .filter(|j| !matches!(j.state, JobState::Done { .. }))
-            .map(|j| &j.spec)
-            .collect();
-        let result = serde_json::to_vec_pretty(&specs)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(path, bytes));
-        match result {
-            Ok(()) => self.toasts.push(
-                ToastKind::Success,
-                trf("notice.list_saved", &[("count", &specs.len())]),
-            ),
-            Err(e) => self
-                .toasts
-                .push(ToastKind::Error, trf("error.io", &[("error", &e)])),
-        }
-    }
-
-    fn load_task_list(&mut self, path: &Path) {
-        let read = std::fs::metadata(path).and_then(|m| {
-            if m.len() > MAX_TASK_LIST_BYTES {
-                Err(std::io::Error::other(tr("error.list_too_big")))
-            } else {
-                std::fs::read(path)
-            }
-        });
-        let parsed = read
-            .map_err(|e| trf("error.io", &[("error", &e)]))
-            .and_then(|bytes| {
-                serde_json::from_slice::<Vec<JobSpec>>(&bytes)
-                    .map_err(|_| tr("error.bad_list").to_owned())
-            });
-        match parsed {
-            Ok(specs) => {
-                for spec in &specs {
-                    if let Err(e) = spec.validate() {
-                        self.toasts.push(ToastKind::Error, e.to_string());
-                        return;
-                    }
-                }
-                let mut claimed: HashSet<PathBuf> = self.queue.claimed_outputs().cloned().collect();
-                let mut allocator = OutputAllocator::new(&mut claimed);
-                for mut spec in specs {
-                    spec.output = jobs::fresh_output(&spec, &mut allocator);
-                    self.queue.push(spec);
-                }
-            }
-            Err(message) => self.toasts.push(ToastKind::Error, message),
+            self.load_task_list(path, ctx);
         }
     }
 
@@ -1535,7 +1232,7 @@ impl FmxApp {
             )
             .clicked()
         {
-            self.queue.retry_failed();
+            self.retry(None, ui.ctx());
         }
         if counts.done + counts.failed > 0
             && widgets::button(
@@ -1959,7 +1656,7 @@ impl FmxApp {
             }
         });
         if let Some(id) = picked {
-            self.use_preset(id);
+            self.use_preset(id, ui.ctx());
         }
     }
 
@@ -2088,7 +1785,7 @@ impl FmxApp {
                     }
                 }
                 if let Some(id) = picked {
-                    self.use_preset(id);
+                    self.use_preset(id, ui.ctx());
                 }
             })
         });
@@ -4295,7 +3992,8 @@ impl FmxApp {
             dir::vertical(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for job in self.queue.jobs() {
-                    job_row(ui, job, &mut cancel, &mut remove, &mut retry);
+                    let can_open = self.look.results.contains(&job.spec.output);
+                    job_row(ui, job, can_open, &mut cancel, &mut remove, &mut retry);
                 }
             });
         });
@@ -4306,7 +4004,7 @@ impl FmxApp {
             self.queue.remove(id);
         }
         if let Some(id) = retry {
-            self.queue.retry(id);
+            self.retry(Some(id), ui.ctx());
         }
     }
 
@@ -5305,15 +5003,16 @@ fn start_media_info(ffmpeg: &Path, path: &Path, ctx: &egui::Context) -> MediaInf
     let (tx, rx) = mpsc::channel();
     let dialog = MediaInfoDialog {
         name: crate::probe::display_tag(&file_name(path)),
-        bytes: std::fs::metadata(path)
-            .ok()
-            .filter(|m| m.is_file())
-            .map(|m| m.len()),
+        bytes: Arc::default(),
         result: None,
         rx,
     };
+    let bytes = Arc::clone(&dialog.bytes);
     let (ffmpeg, path, ctx) = (ffmpeg.to_path_buf(), path.to_path_buf(), ctx.clone());
     std::thread::spawn(move || {
+        if let Some(size) = files::file_size(&path) {
+            let _ = bytes.set(size);
+        }
         let result = ffmpeg::probe(&ffmpeg, &path, None)
             .map(|info| {
                 let text = ffmpeg::describe(&ffmpeg, &path, None)
@@ -5342,7 +5041,8 @@ struct MediaInfoDetails {
 
 struct MediaInfoDialog {
     name: String,
-    bytes: Option<u64>,
+    /// Its size, once the disk told it.
+    bytes: Arc<OnceLock<u64>>,
     result: Option<Result<MediaInfoDetails, String>>,
     rx: mpsc::Receiver<Result<MediaInfoDetails, String>>,
 }
@@ -5544,7 +5244,7 @@ fn media_info_dialog(ctx: &egui::Context, dialog: &MediaInfoDialog) -> egui::Mod
 }
 
 fn media_info_contents(ui: &mut egui::Ui, dialog: &MediaInfoDialog) {
-    if let Some(bytes) = dialog.bytes {
+    if let Some(&bytes) = dialog.bytes.get() {
         row(ui, tr("info.size"), |ui| {
             ui.label(human_size(bytes));
         });
@@ -5727,6 +5427,10 @@ fn inline_preview_mode(tool: Tool) -> Option<PreviewMode> {
     }
 }
 
+#[path = "files.rs"]
+mod files;
+#[path = "planning.rs"]
+mod planning;
 #[path = "tag_editor.rs"]
 mod tag_editor;
 /// Whether the tool has any settings to show.
@@ -6394,15 +6098,13 @@ fn card_menu(button: &egui::Response) -> egui::Popup<'_> {
     egui::Popup::menu(button).align(align)
 }
 
-/// Whether a preset of `tool` runs on `path` as it is: a file of a kind the tool
+/// Whether a preset of `tool` runs on `path` as it is: a name of a kind the tool
 /// takes. Tools that take folders, drives or nothing open their editor instead.
 fn preset_takes(tool: Tool, path: &Path) -> bool {
     let exts = tool.input_kind().extensions();
-    path.is_file()
-        && path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str()))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// A drive as the picker lists it: "HL-DT-ST DVDRAM GH24 (/dev/sr0)".
@@ -7426,6 +7128,7 @@ fn flag_for(ui: &egui::Ui, rect: egui::Rect, code: Option<&str>) {
 fn job_row(
     ui: &mut egui::Ui,
     job: &Job,
+    can_open: bool,
     cancel: &mut Option<JobId>,
     remove: &mut Option<JobId>,
     retry: &mut Option<JobId>,
@@ -7441,7 +7144,7 @@ fn job_row(
         &subtitle,
         color,
         |ui| {
-            job_controls(ui, job, cancel, remove, retry);
+            job_controls(ui, job, can_open, cancel, remove, retry);
         },
     );
     let details = match &job.state {
@@ -7505,6 +7208,7 @@ fn job_status(job: &Job, p: &theme::Palette) -> (String, egui::Color32) {
 fn job_controls(
     ui: &mut egui::Ui,
     job: &Job,
+    can_open: bool,
     cancel: &mut Option<JobId>,
     remove: &mut Option<JobId>,
     retry: &mut Option<JobId>,
@@ -7554,7 +7258,7 @@ fn job_controls(
             }
         }
         JobState::Done { .. } => {
-            if job.spec.output.is_file() && icon(ui, icons::ARROW_SQUARE_OUT, tr("action.open")) {
+            if can_open && icon(ui, icons::ARROW_SQUARE_OUT, tr("action.open")) {
                 open_path(&job.spec.output);
             }
             if icon(ui, icons::FOLDER, tr("action.open_folder")) {
@@ -7601,12 +7305,13 @@ fn open_url(url: &str) {
 
 /// Opens the folder containing `path` in the system file manager.
 fn reveal(path: &Path) {
-    let dir = if path.is_dir() {
-        path
-    } else {
-        path.parent().unwrap_or(path)
-    };
-    open_path(dir);
+    let path = path.to_path_buf();
+    // In the background: the disk may take its time to answer.
+    std::thread::spawn(move || {
+        let is_dir = path.is_dir();
+        let parent = path.parent().filter(|_| !is_dir);
+        open_path(parent.unwrap_or(&path));
+    });
 }
 
 /// Shows a system notification; failures are only logged.
@@ -7672,6 +7377,7 @@ impl eframe::App for FmxApp {
         for request in requests {
             self.handle_request(ctx, request);
         }
+        self.poll_disk(ctx);
         if exec::take_minimize_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -7921,6 +7627,14 @@ mod tests {
         )
     }
 
+    /// Looks at the disk if it is time to, and takes in what it answers.
+    fn look(app: &mut FmxApp, ctx: &egui::Context) {
+        app.check_files(ctx);
+        while app.looking.is_busy() {
+            app.check_files(ctx);
+        }
+    }
+
     /// A picture to convert, queued and started, and where it will be saved.
     fn start_a_job(app: &mut FmxApp, dir: &Path) -> PathBuf {
         let input = dir.join("photo.png");
@@ -7989,6 +7703,68 @@ mod tests {
         assert_eq!(app.queue.counts().queued, 1, "nothing was stopped yet");
     }
 
+    /// The files wait for the disk; the window, and the order of things, do not.
+    #[test]
+    fn a_slow_disk_never_holds_the_window() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.toolbox = Toolbox::default();
+        app.tool = Tool::ToImage(ImageFormat::Bmp);
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.png");
+        image::RgbImage::new(8, 8).save(&photo).unwrap();
+        // A request that gets no answer until the gate opens.
+        let (open, gate) = mpsc::channel::<()>();
+        let (open_plans, plans_gate) = mpsc::channel::<()>();
+        app.adding.push(move |()| {
+            let _ = gate.recv();
+            files::Added::nothing()
+        });
+        app.planning.push(move |_| {
+            let _ = plans_gate.recv();
+            planning::Planned::Retry(Vec::new())
+        });
+        app.handle_request(&ctx, instance::Request::Open(vec![photo.clone()]));
+        assert!(app.files.is_empty());
+        assert_eq!(app.blocker().as_deref(), Some(tr("need.disk")));
+
+        open.send(()).unwrap();
+        while app.adding.is_busy() {
+            app.poll_disk(&ctx);
+        }
+        assert_eq!(app.files, std::slice::from_ref(&photo));
+        assert!(app.in_editor);
+
+        app.enqueue(&ctx);
+        // Chosen while the first file is still on its way to the queue.
+        let later = dir.path().join("later.png");
+        app.files.push(later.clone());
+        assert!(app.queue.jobs().is_empty());
+        open_plans.send(()).unwrap();
+        app.wait_for_disk(&ctx);
+        assert_eq!(app.queue.jobs().len(), 1);
+        assert_eq!(app.files, [later], "only the queued file left the list");
+    }
+
+    #[test]
+    fn a_result_that_is_gone_cannot_be_opened() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let output = start_a_job(&mut app, dir.path());
+        let mut frame = eframe::Frame::_new_kittest();
+        while !app.queue.is_idle() {
+            eframe::App::logic(&mut app, &ctx, &mut frame);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        look(&mut app, &ctx);
+        assert!(app.look.results.contains(&output));
+        std::fs::remove_file(&output).unwrap();
+        app.files_checked = None;
+        look(&mut app, &ctx);
+        assert!(app.look.results.is_empty());
+    }
+
     #[test]
     fn a_file_that_disappears_is_named_and_blocks_the_queue() {
         let ctx = egui::Context::default();
@@ -7998,14 +7774,14 @@ mod tests {
         let clip = dir.path().join("clip.mp4");
         std::fs::write(&clip, []).unwrap();
         app.files = vec![clip.clone()];
-        app.check_files(&ctx);
+        look(&mut app, &ctx);
         assert_eq!(app.input_missing(), None);
 
         std::fs::remove_file(&clip).unwrap();
-        app.check_files(&ctx);
+        look(&mut app, &ctx);
         assert_eq!(app.input_missing(), None, "not looked up in every frame");
         app.files_checked = None;
-        app.check_files(&ctx);
+        look(&mut app, &ctx);
         let expected = trf("need.file_missing", &[("file", &"clip.mp4")]);
         assert_eq!(app.input_missing(), Some(expected));
 
@@ -8023,10 +7799,11 @@ mod tests {
         let clip = dir.path().join("clip.mp4");
         std::fs::write(&clip, []).unwrap();
         app.files = vec![clip.clone()];
-        app.check_files(&ctx);
+        look(&mut app, &ctx);
         std::fs::remove_file(&clip).unwrap();
         assert_eq!(app.input_missing(), None, "the last look is still used");
         app.enqueue(&ctx);
+        app.wait_for_disk(&ctx);
         assert!(app.queue.jobs().is_empty());
         assert_eq!(
             app.files,
@@ -8036,6 +7813,7 @@ mod tests {
 
         std::fs::write(&clip, []).unwrap();
         app.enqueue(&ctx);
+        app.wait_for_disk(&ctx);
         assert_eq!(app.queue.jobs().len(), 1);
     }
 
@@ -8063,6 +7841,7 @@ mod tests {
             app.files = vec![clip.clone()];
             close_dialog(&ctx, name, vec!["chosen".into()]);
             app.enqueue(&ctx);
+            app.wait_for_disk(&ctx);
             assert_eq!(app.queue.jobs().len(), 1);
             assert_eq!(picker::take(&ctx, name).is_some(), kept, "{name:?}");
         }
@@ -8094,6 +7873,7 @@ mod tests {
             };
             close_dialog(&ctx, name, paths);
             app.take_picked_files(&ctx);
+            app.wait_for_disk(&ctx);
             assert_eq!(app.files.contains(&last), !cut, "{count} files");
             assert_eq!(app.toasts.len(), usize::from(cut), "{count} files");
         }
@@ -8358,7 +8138,7 @@ mod tests {
             let (_, rx) = mpsc::channel();
             let dialog = MediaInfoDialog {
                 name: "A very long media filename ".repeat(20),
-                bytes: Some(69_100_000),
+                bytes: Arc::new(OnceLock::from(69_100_000)),
                 result: Some(Ok(MediaInfoDetails {
                     info: crate::probe::MediaInfo {
                         duration_s: Some(325.6),

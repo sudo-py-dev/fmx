@@ -13,6 +13,7 @@ mod devshot;
 mod diagnostics;
 mod dir;
 mod disc;
+mod disk;
 mod docs;
 mod download;
 mod ebook;

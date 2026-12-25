@@ -431,6 +431,7 @@
   "need.device": "Enter the drive to continue.",
   "need.drive_missing": "No drive at {path}. Connect one or choose another drive.",
   "need.file_missing": "“{file}” was moved or deleted. Remove it from the list or add it again.",
+  "need.disk": "Waiting for the disk…",
   "preview.add_file_first": "Add a video in step 1 to see it here.",
   "preview.same_for_all": "The same settings are used for every file in the list.",
   "preview.set_start_hint": "The kept part begins at the current picture.",
