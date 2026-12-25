@@ -218,7 +218,7 @@ fn recipe(tool: Tool, input: &Input, output: &Path, opts: &Options) -> Result<Pl
             let count = o.sheet_columns * o.sheet_rows;
             let step = d / f64::from(count);
             let filter = format!(
-                "select='gte(t,selected_n*{step:.9})',scale={}:{}:force_original_aspect_ratio=decrease:reset_sar=1,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,tile={}x{}:padding=4:margin=4",
+                "select='gte(t,selected_n*{step:.9})',scale=iw*sar:ih,setsar=1,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,tile={}x{}:padding=4:margin=4",
                 o.thumbnail_width,
                 o.thumbnail_width * 9 / 16,
                 o.thumbnail_width,
