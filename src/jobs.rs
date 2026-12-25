@@ -273,9 +273,9 @@ pub fn allocate_output(
 pub struct OutputAllocator<'a> {
     claimed: &'a mut HashSet<PathBuf>,
     next_suffix: HashMap<(PathBuf, Option<String>), u64>,
-    /// The claimed names in lower case, on systems whose disks see "A.mp4"
-    /// and "a.mp4" as one file.
-    folded: Option<HashSet<String>>,
+    /// The claimed names as [`fold_case`] writes them, on systems whose disks
+    /// see "A.mp4" and "a.mp4" as one file.
+    folded: Option<HashSet<PathBuf>>,
 }
 
 impl<'a> OutputAllocator<'a> {
@@ -308,7 +308,12 @@ impl<'a> OutputAllocator<'a> {
         exists: impl Fn(&Path) -> bool,
     ) -> PathBuf {
         let base = format!("{stem}{suffix}");
-        let family = (dir.join(&base), ext.map(str::to_owned));
+        // Names that are one file on the disk also share their counter.
+        let family = if self.folded.is_some() {
+            (fold_case(&dir.join(&base)), ext.map(str::to_lowercase))
+        } else {
+            (dir.join(&base), ext.map(str::to_owned))
+        };
         let mut next = self.next_suffix.get(&family).copied().unwrap_or(0);
         loop {
             let counter = if next == 0 {
@@ -334,8 +339,9 @@ impl<'a> OutputAllocator<'a> {
     }
 }
 
-fn fold_case(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+/// A path in lower case. It stays a path, so "a/./b" still equals "a/b".
+fn fold_case(path: &Path) -> PathBuf {
+    path.to_string_lossy().to_lowercase().into()
 }
 
 /// Sortable local capture time, with milliseconds and filesystem-safe separators.
@@ -637,6 +643,28 @@ mod tests {
             allocator.allocate(dir, "clip", "", Some("mp4"), |_| false),
             dir.join("clip (1).mp4")
         );
+        // Two ways to write the same folder are one folder.
+        assert_eq!(
+            allocator.allocate(Path::new("/./out"), "CLIP", "", Some("mp4"), |_| false),
+            Path::new("/out/CLIP (2).mp4")
+        );
+    }
+
+    #[test]
+    fn names_that_differ_in_case_share_one_counter() {
+        let mut claimed = HashSet::new();
+        let mut allocator = OutputAllocator::with_case(&mut claimed, true);
+        let probes = std::cell::Cell::new(0);
+        let dir = Path::new("/out");
+        for (n, stem) in ["clip", "Clip", "cLip", "CLIP"].into_iter().enumerate() {
+            allocator.allocate(dir, stem, "", Some("mp4"), |_| {
+                probes.set(probes.get() + 1);
+                false
+            });
+            let family = (dir.join("clip"), Some("mp4".to_owned()));
+            assert_eq!(allocator.next_suffix[&family], n as u64 + 1);
+        }
+        assert_eq!((probes.get(), allocator.next_suffix.len()), (4, 1));
     }
 
     #[test]
