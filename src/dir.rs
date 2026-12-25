@@ -8,8 +8,8 @@
 //!   `Layout::right_to_left` for rows that start at the start or end edge;
 //! - widgets that paint themselves ask [`is_rtl`] where icons and fills go.
 //!
-//! Text order inside a string is handled by the patched epaint (see
-//! `vendor/epaint/src/text/bidi.rs`); this module only places widgets.
+//! Text order inside a string is handled by the epaint of the egui fork;
+//! this module only places widgets.
 
 use eframe::egui::{self, Align, InnerResponse, Layout, Response, Sense, Ui, UiBuilder};
 

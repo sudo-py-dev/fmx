@@ -379,7 +379,6 @@ impl FmxApp {
         );
         let mut settings: Settings = decoded.unwrap_or_default();
         settings.sanitize();
-        theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         #[cfg(target_os = "linux")]
         theme::watch_desktop_theme(&cc.egui_ctx);
         // Clip/crop/subtitle edits belong to one batch, not to the next session.
@@ -397,6 +396,7 @@ impl FmxApp {
         if settings.language.is_some() || std::env::var_os("FMX_LANG").is_none() {
             i18n::set_language(settings.language.as_deref());
         }
+        theme::apply(&cc.egui_ctx, settings.theme, settings.reduce_motion);
         let ctx = cc.egui_ctx.clone();
         let toolbox = Toolbox::detect(settings.ffmpeg_path.as_deref());
         if toolbox.get(External::Ffmpeg).is_none() {
@@ -4786,19 +4786,13 @@ impl FmxApp {
                 .map_or_else(|| code.clone(), |(_, name)| (*name).to_owned()),
         };
         let mut current = self.settings.language.clone();
-        // The closed box keeps room for the flag; the open list draws its own rows.
-        let pad = "\u{2007}\u{2007}\u{2007}";
-        let place = |rect: egui::Rect| {
-            let size = widgets::FLAG_SIZE;
-            let x = if dir::is_rtl() {
-                rect.right() - 8.0 - size.x
-            } else {
-                rect.left() + 8.0
-            };
-            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - size.y / 2.0), size)
-        };
+        // The closed box shows the flag of the chosen language before its name.
+        let chosen = self.settings.language.as_deref();
+        let flag = egui::Atom::paint(widgets::FLAG_SIZE, move |ui, args| {
+            flag_for(ui, args.rect, chosen);
+        });
         let shown = ComboBox::from_id_salt("language")
-            .selected_text(format!("{pad}{}", label(&current)))
+            .selected_text((flag, label(&current)))
             .height(320.0)
             .show_ui(ui, |ui| {
                 dir::menu(ui, |ui| {
@@ -4818,15 +4812,10 @@ impl FmxApp {
         if crate::devshot::wants_menu("language") {
             egui::Popup::open_id(ui.ctx(), shown.response.id.with("popup"));
         }
-        // The closed box shows the flag of the chosen language.
-        flag_for(
-            ui,
-            place(shown.response.rect),
-            self.settings.language.as_deref(),
-        );
         if current != self.settings.language {
             i18n::set_language(current.as_deref());
             self.settings.language = current;
+            self.apply_theme(ui.ctx());
         }
     }
 
