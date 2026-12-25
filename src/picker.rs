@@ -51,7 +51,11 @@ pub fn open(ctx: &Context, name: Id, ask: impl FnOnce() -> Option<Vec<PathBuf>> 
         repaint.request_repaint();
     };
     if cfg!(target_os = "linux") {
-        std::thread::spawn(run);
+        // Without a thread there is no dialog, and the next click tries again:
+        // `run` is dropped, and the channel with it.
+        if let Err(error) = std::thread::Builder::new().spawn(run) {
+            tracing::warn!(%error, "could not open a file dialog");
+        }
     } else {
         run();
     }

@@ -182,14 +182,15 @@ pub fn capture<S: AsRef<std::ffi::OsStr>>(
     };
     let source = source.ok_or_else(|| spawn_error(std::io::Error::other("missing output pipe")))?;
     let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
+    let read = move || {
         let mut bytes = Vec::new();
         let result = source
             .take(MAX_CAPTURE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map(|_| bytes);
         let _ = tx.send(result);
-    });
+    };
+    thread::Builder::new().spawn(read).map_err(spawn_error)?;
     let start = Instant::now();
     let mut bytes = None;
     loop {
