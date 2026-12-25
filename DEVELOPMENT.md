@@ -50,8 +50,9 @@ for the heuristic Rust review candidates (see `cargo xtask --help`).
 
 | Path | What it holds |
 |---|---|
-| `src/app.rs` | The window: tools, editor, queue and Settings |
-| `src/catalog.rs`, `src/plan.rs`, `src/jobs.rs`, `src/exec.rs` | Which tools exist, and how a tool and files become ffmpeg (or native) jobs |
+| `src/app.rs`, `src/app/` | The window: tools, editor, queue and Settings, one file for each part |
+| `src/widgets.rs`, `src/widgets/` | Buttons, cards, rows and the other custom controls |
+| `src/catalog.rs`, `src/plan.rs` and `src/plan/`, `src/jobs.rs`, `src/exec.rs` and `src/exec/` | Which tools exist, and how a tool and files become ffmpeg (or native) jobs |
 | `src/shell.rs`, `src/instance.rs` | The right-click menu, and handing files to the one running window |
 | `src/update.rs` | Signed self-updates |
 | `src/diagnostics.rs`, `src/sound.rs` | Logs and crash reports; the completion sound |
