@@ -1857,19 +1857,7 @@ impl FmxApp {
                             reason.is_some(),
                         )
                         .on_hover_text(hover);
-                        let menu_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                dir::mirror_x(card.rect, card.rect.right() - 38.0, 28.0),
-                                card.rect.top() + 10.0,
-                            ),
-                            egui::Vec2::splat(28.0),
-                        );
-                        let mut actions = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("preset_actions")
-                                .max_rect(menu_rect)
-                                .layout(dir::leading(Align::Center)),
-                        );
+                        let mut actions = card_actions(ui, card.rect, "preset_actions");
                         let menu_clicked = self.preset_menu(&mut actions, preset, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(preset.id);
@@ -2134,19 +2122,7 @@ impl FmxApp {
                             reason.is_some(),
                         )
                         .on_hover_text(hover);
-                        let menu_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                dir::mirror_x(card.rect, card.rect.right() - 38.0, 28.0),
-                                card.rect.top() + 10.0,
-                            ),
-                            egui::Vec2::splat(28.0),
-                        );
-                        let mut actions = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("tool_actions")
-                                .max_rect(menu_rect)
-                                .layout(dir::leading(Align::Center)),
-                        );
+                        let mut actions = card_actions(ui, card.rect, "tool_actions");
                         let menu_clicked = self.tool_menu(&mut actions, tool, Some(card.rect));
                         if card.clicked() && !menu_clicked {
                             picked = Some(tool);
@@ -3640,23 +3616,7 @@ impl FmxApp {
                 quality_row(ui, &mut opts.quality);
             }
             Tool::BluRayToVideo => {
-                row(ui, tr("option.output_format"), |ui| {
-                    combo(
-                        ui,
-                        "bd_format",
-                        &mut opts.disc_video_format,
-                        &[
-                            VideoFormat::Mp4,
-                            VideoFormat::Mkv,
-                            VideoFormat::Avi,
-                            VideoFormat::Webm,
-                            VideoFormat::Mpg,
-                        ],
-                        |f| f.label().to_owned(),
-                    );
-                });
-                quality_row(ui, &mut opts.quality);
-                resolution_row(ui, &mut opts.resolution);
+                disc_video_rows(ui, opts);
             }
             Tool::Crop => {
                 row_hint(ui, tr("option.crop"), tr("hint.rect_exact"), |ui| {
@@ -3806,23 +3766,7 @@ impl FmxApp {
                     ui.add(DragValue::new(&mut opts.dvd_title).range(0..=99))
                         .on_hover_text(tr("hint.dvd_title"));
                 });
-                row(ui, tr("option.output_format"), |ui| {
-                    combo(
-                        ui,
-                        "disc_format",
-                        &mut opts.disc_video_format,
-                        &[
-                            VideoFormat::Mp4,
-                            VideoFormat::Mkv,
-                            VideoFormat::Avi,
-                            VideoFormat::Webm,
-                            VideoFormat::Mpg,
-                        ],
-                        |f| f.label().to_owned(),
-                    );
-                });
-                quality_row(ui, &mut opts.quality);
-                resolution_row(ui, &mut opts.resolution);
+                disc_video_rows(ui, opts);
             }
             Tool::CdToAudio => {
                 row(ui, tr("option.output_format"), |ui| {
@@ -6337,6 +6281,19 @@ fn preset_summary(preset: &settings::Preset) -> String {
     }
 }
 
+/// Where a card's ⋮ button goes: at its end edge, on top of the card.
+fn card_actions(ui: &mut egui::Ui, card: egui::Rect, id: &str) -> egui::Ui {
+    const SIDE: f32 = 28.0;
+    let x = dir::mirror_x(card, card.right() - 10.0 - SIDE, SIDE);
+    let rect = egui::Rect::from_min_size(egui::pos2(x, card.top() + 10.0), egui::Vec2::splat(SIDE));
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(dir::leading(Align::Center)),
+    )
+}
+
 /// A card's ⋮ menu, opening under the button and lined up with its end edge
 /// so it stays over its own card.
 fn card_menu(button: &egui::Response) -> egui::Popup<'_> {
@@ -7199,6 +7156,27 @@ fn rect_editor(ui: &mut egui::Ui, rect: &mut Rect) {
         ui.label(RichText::new(label).weak());
         ui.add(DragValue::new(value).range(0..=16_384));
     }
+}
+
+/// The format, quality and size of a video made from a disc.
+fn disc_video_rows(ui: &mut egui::Ui, opts: &mut Options) {
+    row(ui, tr("option.output_format"), |ui| {
+        combo(
+            ui,
+            "disc_format",
+            &mut opts.disc_video_format,
+            &[
+                VideoFormat::Mp4,
+                VideoFormat::Mkv,
+                VideoFormat::Avi,
+                VideoFormat::Webm,
+                VideoFormat::Mpg,
+            ],
+            |f| f.label().to_owned(),
+        );
+    });
+    quality_row(ui, &mut opts.quality);
+    resolution_row(ui, &mut opts.resolution);
 }
 
 fn watermark_row(ui: &mut egui::Ui, edit: &mut Edit, corner_id: &str) {

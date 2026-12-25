@@ -566,6 +566,12 @@ fn ink(ui: &egui::Ui) -> Color32 {
     }
 }
 
+/// The hairline between two rows of a list, along the top of the second.
+fn row_divider(ui: &egui::Ui, row: Rect) {
+    let line = Stroke::new(1.0, ink(ui).gamma_multiply(0.08));
+    ui.painter().hline(row.x_range(), row.top(), line);
+}
+
 /// A list of [`nav_item`]s whose selection highlight glides from the old
 /// row to the new one. `content` adds the rows and returns the selected
 /// row's index and rect, if a row is selected.
@@ -728,11 +734,7 @@ pub fn tool_card(
         let card = rect.shrink(3.0);
         let painter = ui.painter();
         paint_card(painter, card, &p, ui.visuals().dark_mode);
-        let ink = if ui.visuals().dark_mode {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0, 0, 6)
-        };
+        let ink = ink(ui);
         painter.rect_filled(
             card,
             CornerRadius::same(theme::CARD_RADIUS),
@@ -1260,11 +1262,7 @@ pub fn pref_row(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, ink(ui).gamma_multiply(0.08)),
-        );
+        row_divider(ui, rect);
     }
     let mut y = if stacked {
         rect.top() + 12.0
@@ -1324,11 +1322,7 @@ pub fn list_row(
     let controls_width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(120.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::hover());
     if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, ink(ui).gamma_multiply(0.08)),
-        );
+        row_divider(ui, rect);
     }
     let inner = rect;
     // The tile at the start edge.
