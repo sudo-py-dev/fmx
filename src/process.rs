@@ -110,6 +110,112 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// Upper bound on how much output [`capture`] reads, so a broken program
+/// can't flood memory.
+const MAX_CAPTURE_BYTES: u64 = 1 << 20;
+
+/// Which output of a program [`capture`] reads; the other is discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+/// Runs a short helper program and returns what it printed. Output and time
+/// are limited separately, so one that hangs, never closes its pipe or prints
+/// without end is stopped.
+pub fn capture<S: AsRef<std::ffi::OsStr>>(
+    program: &Path,
+    args: impl IntoIterator<Item = S>,
+    pipe: Pipe,
+    timeout: Duration,
+) -> Result<(Vec<u8>, std::process::ExitStatus), RunError> {
+    let name = program
+        .file_stem()
+        .unwrap_or(program.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    let spawn_error = |e| RunError::Spawn(name.clone(), e);
+    let stopped = |key| RunError::Failed {
+        program: name.clone(),
+        code: None,
+        log: tr(key).into(),
+    };
+    let shown = |wanted| {
+        if pipe == wanted {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
+    let mut child = command(program)
+        .args(args)
+        .stdout(shown(Pipe::Stdout))
+        .stderr(shown(Pipe::Stderr))
+        .spawn()
+        .map(KillOnDrop)
+        .map_err(spawn_error)?;
+    let source: Option<Box<dyn Read + Send>> = match pipe {
+        Pipe::Stdout => child.0.stdout.take().map(|p| Box::new(p) as _),
+        Pipe::Stderr => child.0.stderr.take().map(|p| Box::new(p) as _),
+    };
+    let source = source.ok_or_else(|| spawn_error(std::io::Error::other("missing output pipe")))?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = source
+            .take(MAX_CAPTURE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    let start = Instant::now();
+    let mut bytes = None;
+    loop {
+        if bytes.is_none() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let output = result.map_err(spawn_error)?;
+                    if output.len() as u64 > MAX_CAPTURE_BYTES {
+                        return Err(stopped("error.probe_limit"));
+                    }
+                    bytes = Some(output);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(spawn_error(std::io::Error::other("reader disconnected")));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(status) = child.0.try_wait().map_err(spawn_error)?
+            && let Some(output) = bytes.take()
+        {
+            return Ok((output, status));
+        }
+        if start.elapsed() >= timeout {
+            return Err(stopped("error.probe_timeout"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a helper program printed, or nothing when it failed or took longer
+/// than `timeout`: for lists the app can go on without.
+pub fn capture_text<S: AsRef<std::ffi::OsStr>>(
+    program: &Path,
+    args: impl IntoIterator<Item = S>,
+    pipe: Pipe,
+    timeout: Duration,
+) -> String {
+    match capture(program, args, pipe, timeout) {
+        Ok((bytes, _)) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read a helper program's list");
+            String::new()
+        }
+    }
+}
+
 fn spawn_line_reader<R: Read + Send + 'static>(mut source: R, tx: mpsc::SyncSender<String>) {
     thread::spawn(move || {
         let mut chunk = [0; 4096];
@@ -578,5 +684,32 @@ mod security_tests {
         spawn_line_reader(std::io::Cursor::new(data), tx);
         thread::sleep(Duration::from_millis(20));
         assert_eq!(rx.iter().count(), OUTPUT_QUEUE_LINES * 4);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod capture_tests {
+    use super::*;
+    #[test]
+    fn hanging_program_is_stopped_even_without_pipe_output() {
+        let started = Instant::now();
+        let result = capture(
+            Path::new("/bin/sh"),
+            ["-c", "exec sleep 5"],
+            Pipe::Stdout,
+            Duration::from_millis(50),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    #[test]
+    fn excessive_output_is_rejected() {
+        let result = capture(
+            Path::new("/bin/sh"),
+            ["-c", "exec head -c 1048577 /dev/zero"],
+            Pipe::Stdout,
+            Duration::from_secs(2),
+        );
+        assert!(result.is_err());
     }
 }
