@@ -110,6 +110,22 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// A helper program that is stopped with everything it started, unless it ended.
+struct Helper {
+    child: Child,
+    ended: bool,
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if !self.ended {
+            memory_limit::kill_tree(&self.child);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// Upper bound on how much output [`capture`] reads, so a broken program
 /// can't flood memory.
 const MAX_CAPTURE_BYTES: u64 = 1 << 20;
@@ -123,7 +139,8 @@ pub enum Pipe {
 
 /// Runs a short helper program and returns what it printed. Output and time
 /// are limited separately, so one that hangs, never closes its pipe or prints
-/// without end is stopped.
+/// without end is stopped, together with the programs it started: one of them
+/// could keep the pipe open, and the thread reading it waiting.
 pub fn capture<S: AsRef<std::ffi::OsStr>>(
     program: &Path,
     args: impl IntoIterator<Item = S>,
@@ -148,16 +165,20 @@ pub fn capture<S: AsRef<std::ffi::OsStr>>(
             Stdio::null()
         }
     };
-    let mut child = command(program)
-        .args(args)
+    let mut cmd = command(program);
+    cmd.args(args)
         .stdout(shown(Pipe::Stdout))
-        .stderr(shown(Pipe::Stderr))
-        .spawn()
-        .map(KillOnDrop)
-        .map_err(spawn_error)?;
+        .stderr(shown(Pipe::Stderr));
+    memory_limit::prepare_tree(&mut cmd);
+    let child = cmd.spawn().map_err(spawn_error)?;
+    let mut helper = Helper {
+        child,
+        ended: false,
+    };
+    let _tree = memory_limit::attach_tree(&helper.child).map_err(spawn_error)?;
     let source: Option<Box<dyn Read + Send>> = match pipe {
-        Pipe::Stdout => child.0.stdout.take().map(|p| Box::new(p) as _),
-        Pipe::Stderr => child.0.stderr.take().map(|p| Box::new(p) as _),
+        Pipe::Stdout => helper.child.stdout.take().map(|p| Box::new(p) as _),
+        Pipe::Stderr => helper.child.stderr.take().map(|p| Box::new(p) as _),
     };
     let source = source.ok_or_else(|| spawn_error(std::io::Error::other("missing output pipe")))?;
     let (tx, rx) = mpsc::sync_channel(1);
@@ -187,10 +208,12 @@ pub fn capture<S: AsRef<std::ffi::OsStr>>(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(status) = child.0.try_wait().map_err(spawn_error)?
-            && let Some(output) = bytes.take()
+        // Waited for only once the pipe is closed, see `kill_tree`.
+        if bytes.is_some()
+            && let Some(status) = helper.child.try_wait().map_err(spawn_error)?
         {
-            return Ok((output, status));
+            helper.ended = true;
+            return Ok((bytes.unwrap_or_default(), status));
         }
         if start.elapsed() >= timeout {
             return Err(stopped("error.probe_timeout"));
@@ -701,6 +724,25 @@ mod capture_tests {
         );
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    /// A wrapper script can end while a program it started keeps the pipe open.
+    #[test]
+    fn programs_left_behind_by_a_helper_are_stopped_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (started, survived) = (dir.path().join("started"), dir.path().join("survived"));
+        let script = "(touch \"$0\"; sleep 1; touch \"$1\") &";
+        let args = [
+            "-c".as_ref(),
+            script.as_ref(),
+            started.as_os_str(),
+            survived.as_os_str(),
+        ];
+        let timeout = Duration::from_millis(500);
+        let result = capture(Path::new("/bin/sh"), args, Pipe::Stdout, timeout);
+        assert!(result.is_err(), "the pipe was still open");
+        assert!(started.exists());
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!survived.exists(), "still running after the time limit");
     }
     #[test]
     fn excessive_output_is_rejected() {

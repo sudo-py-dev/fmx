@@ -1,4 +1,5 @@
-//! Hard memory limits installed before a buffering child can decode input.
+//! Hard memory limits installed before a buffering child can decode input, and
+//! helper programs that are stopped together with every program they started.
 use std::io;
 use std::process::{Child, Command};
 
@@ -29,8 +30,42 @@ pub fn attach(_: &Child, _: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives the program a process group of its own, for [`kill_tree`].
+#[cfg(unix)]
+pub fn prepare_tree(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+/// Nothing to keep: the process group is enough.
+#[cfg(unix)]
+pub struct Group;
+
+#[cfg(unix)]
+pub fn attach_tree(_: &Child) -> io::Result<Group> {
+    Ok(Group)
+}
+
+/// Stops a program started with [`prepare_tree`] and the programs it started.
+/// Call it only before the program is waited for: its id is then still its own.
+#[cfg(unix)]
+pub fn kill_tree(child: &Child) {
+    let Ok(group) = libc::pid_t::try_from(child.id()) else {
+        return;
+    };
+    // SAFETY: a plain system call without pointers. The child leads its own
+    // group and is not reaped yet, so the id cannot belong to another group.
+    unsafe {
+        libc::kill(-group, libc::SIGKILL);
+    }
+}
+
 #[cfg(windows)]
-pub use windows::{attach, prepare};
+pub use windows::{attach, attach_tree, prepare, prepare_tree};
+
+/// Closing the job from [`attach_tree`] stops everything in it.
+#[cfg(windows)]
+pub fn kill_tree(_: &Child) {}
 
 #[cfg(windows)]
 mod windows {
@@ -65,11 +100,23 @@ mod windows {
     }
 
     pub fn prepare(cmd: &mut Command, _: usize) -> io::Result<()> {
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        prepare_tree(cmd);
         Ok(())
     }
 
+    pub fn prepare_tree(cmd: &mut Command) {
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
+
     pub fn attach(child: &Child, bytes: usize) -> io::Result<Budget> {
+        start_in_job(child, Some(bytes))
+    }
+
+    pub fn attach_tree(child: &Child) -> io::Result<Budget> {
+        start_in_job(child, None)
+    }
+
+    fn start_in_job(child: &Child, memory: Option<usize>) -> io::Result<Budget> {
         // SAFETY: all pointers refer to live, correctly sized structures. The
         // child is suspended, so it cannot allocate/decode before assignment.
         unsafe {
@@ -79,9 +126,11 @@ mod windows {
             }
             let job = Budget(handle);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            limits.JobMemoryLimit = bytes;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Some(bytes) = memory {
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                limits.JobMemoryLimit = bytes;
+            }
             if SetInformationJobObject(
                 job.0,
                 JobObjectExtendedLimitInformation,
