@@ -75,6 +75,17 @@ pub fn direction_mark() -> &'static str {
     if is_rtl() { "\u{200F}" } else { "" }
 }
 
+/// A measure such as `3.1 MB` for a sentence or a list: in a right-to-left
+/// language the number and its unit would swap places without this.
+pub fn measure(text: String) -> String {
+    if is_rtl() { isolate(&text) } else { text }
+}
+
+/// Keeps `text` left to right, whatever is around it.
+pub fn isolate(text: &str) -> String {
+    format!("\u{2066}{text}\u{2069}")
+}
+
 /// Extracts the language code from a POSIX locale such as `de_DE.UTF-8`.
 fn language_code(locale: &str) -> &str {
     locale.split(['_', '.', '@', '-']).next().unwrap_or("en")

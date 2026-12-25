@@ -1,7 +1,7 @@
 <div align="center">
   <h1>FMX</h1>
   <p><strong>Convert video, audio, images, documents and discs.</strong></p>
-  <p>Free, open source, no ads and no account.<br>For Windows, macOS and Linux, in 6 languages.</p>
+  <p>Free, open source, no ads and no account.<br>For Windows, macOS and Linux, in 7 languages.</p>
 
 [**Download FMX**](#download) · [Website](https://sudopydev.vercel.app/tool/fmx) · [First conversion](#your-first-conversion) · [What it does](#what-it-does) · [Problems and fixes](#problems-and-fixes)
 
@@ -52,7 +52,7 @@ The defaults work for most people. Open **Output settings** or **Edit** for more
 
 Also: batch queue with parallel jobs, favorites, search (**Ctrl+F**, **⌘F** on macOS), light and dark mode, and a right-click **Convert with FMX** menu on Windows and Linux.
 
-Languages: English, Español, Français, Deutsch, עברית (mirrored layout) and Русский.
+Languages: English, Español, Français, Deutsch, Русский, and with a mirrored layout עברית and العربية.
 
 ## Problems and fixes
 

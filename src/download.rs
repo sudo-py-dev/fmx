@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{measure, tr, trf};
 use crate::options::{DownloadAudio, DownloadContainer, DownloadKind, DownloadOptions};
-use crate::process::{KillOnDrop, command};
+use crate::process::{ProgramTree, command};
 
 /// Marks the progress lines FMX asks yt-dlp to print.
 const PROGRESS_TAG: &str = "FMX|";
@@ -489,12 +489,15 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
         let mut parts = vec![match total {
             Some(t) => trf(
                 "download.progress_of",
-                &[("done", &human_bytes(done)), ("total", &human_bytes(t))],
+                &[
+                    ("done", &measure(human_bytes(done))),
+                    ("total", &measure(human_bytes(t))),
+                ],
             ),
-            None => human_bytes(done),
+            None => measure(human_bytes(done)),
         }];
         if let Some(speed) = field(3).filter(|s| *s > 0.0) {
-            parts.push(format!("{}/s", human_bytes(speed)));
+            parts.push(measure(format!("{}/s", human_bytes(speed))));
         }
         if let Some(eta) = field(4) {
             parts.push(trf("download.left", &[("time", &clock(eta))]));
@@ -605,8 +608,8 @@ pub fn fetch_info(
     }
     let access = access_args(cookies_file)
         .map_err(|key| trf("error.invalid_value", &[("name", &tr(key))]))?;
-    let mut child = command(ytdlp)
-        .args(ISOLATION_ARGS)
+    let mut cmd = command(ytdlp);
+    cmd.args(ISOLATION_ARGS)
         .args([
             "-J",
             "--flat-playlist",
@@ -620,12 +623,10 @@ pub fn fetch_info(
         .args(access)
         .args(["--", url.trim()])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map(KillOnDrop)
-        .map_err(|e| e.to_string())?;
-    let stdout = child.0.stdout.take().ok_or("no output")?;
-    let stderr = child.0.stderr.take();
+        .stderr(Stdio::piped());
+    let mut program = ProgramTree::spawn(&mut cmd, None).map_err(|e| e.to_string())?;
+    let stdout = program.take_stdout().ok_or("no output")?;
+    let stderr = program.take_stderr();
     // Reading in a thread lets the timeout below stop a stuck yt-dlp.
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -650,7 +651,7 @@ pub fn fetch_info(
             return Err(tr("download.info_timeout").to_owned());
         }
         if reader.is_finished()
-            && let Some(status) = child.0.try_wait().map_err(|e| e.to_string())?
+            && let Some(status) = program.try_wait().map_err(|e| e.to_string())?
         {
             break status;
         }

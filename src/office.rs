@@ -23,10 +23,6 @@ const MAX_TEXT_BYTES: u64 = 32 << 20;
 /// Bound nested DOCX and ODF table state and total bytes copied while flattening tables.
 const MAX_DOCX_TABLE_DEPTH: usize = 32;
 const MAX_DOCX_TABLE_COPY_BYTES: usize = 64 << 20;
-/// Spreadsheet rows rendered per sheet.
-const MAX_SHEET_ROWS: usize = 5_000;
-/// Maximum dense area and number of stored cells per streamed worksheet.
-const MAX_SHEET_CELLS: usize = 1_000_000;
 
 #[derive(Debug)]
 pub enum OfficeError {
@@ -71,11 +67,11 @@ pub fn read_document(path: &Path) -> Result<Vec<Block>, OfficeError> {
         "odt" => odf_blocks(&zip_part(path, "content.xml")?),
         "odp" => odf_blocks(&zip_part(path, "content.xml")?),
         "pptx" => pptx_blocks(path),
-        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => spreadsheet_blocks(path),
+        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => crate::spreadsheet::blocks(path),
         "csv" => Ok(vec![Block::Table(parse_delimited(&read_text(path)?, ','))]),
         "tsv" => Ok(vec![Block::Table(parse_delimited(&read_text(path)?, '\t'))]),
         "md" => Ok(markdown_blocks(&read_text(path)?)),
-        "html" | "htm" => Ok(html_blocks(&read_text(path)?)),
+        "html" | "htm" => Ok(html_blocks(&read_html(path)?)),
         "rtf" => Ok(text_blocks(&rtf_text(&read_text(path)?))),
         "txt" => Ok(text_blocks(&read_text(path)?)),
         other => Err(OfficeError::Unsupported(other.to_owned())),
@@ -103,7 +99,14 @@ pub(crate) fn read_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u
 
 pub(crate) fn read_text(path: &Path) -> Result<String, OfficeError> {
     let bytes = read_bytes(File::open(path)?, MAX_TEXT_BYTES)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(crate::encoding::decode(&bytes, None))
+}
+
+/// Like [`read_text`], for pages that can name their own encoding.
+fn read_html(path: &Path) -> Result<String, OfficeError> {
+    let bytes = read_bytes(File::open(path)?, MAX_TEXT_BYTES)?;
+    let named = crate::encoding::named_in_html(&bytes);
+    Ok(crate::encoding::decode(&bytes, named))
 }
 
 /// Reads a size-limited XML entry from an Office or EPUB package.
@@ -533,82 +536,6 @@ fn drawingml_paragraphs(xml: &str) -> Result<Vec<String>, OfficeError> {
         }
     }
     Ok(out)
-}
-
-fn spreadsheet_blocks(path: &Path) -> Result<Vec<Block>, OfficeError> {
-    use calamine::{Data, Reader as _, open_workbook_auto};
-    let mut workbook = open_workbook_auto(path).map_err(corrupt)?;
-    let mut blocks = Vec::new();
-    for name in workbook.sheet_names() {
-        let range = match &mut workbook {
-            calamine::Sheets::Xlsx(xlsx) => bounded_xlsx_range(xlsx, &name)?,
-            _ => workbook.worksheet_range(&name).map_err(corrupt)?,
-        };
-        let rows: Vec<Vec<String>> = range
-            .rows()
-            .take(MAX_SHEET_ROWS)
-            .map(|r| {
-                r.iter()
-                    .map(|c| match c {
-                        Data::Empty => String::new(),
-                        Data::Float(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
-                        other => other.to_string(),
-                    })
-                    .collect()
-            })
-            .filter(|r: &Vec<String>| r.iter().any(|c| !c.is_empty()))
-            .collect();
-        if !blocks.is_empty() {
-            blocks.push(Block::PageBreak);
-        }
-        blocks.push(Block::Heading(2, name));
-        if !rows.is_empty() {
-            blocks.push(Block::Table(rows));
-        }
-    }
-    Ok(blocks)
-}
-
-/// Check actual cells before Calamine allocates their bounding rectangle.
-/// Declared XML dimensions can be missing or false, so never use them as a guard.
-fn bounded_xlsx_range(
-    workbook: &mut calamine::Xlsx<std::io::BufReader<File>>,
-    name: &str,
-) -> Result<calamine::Range<calamine::Data>, OfficeError> {
-    use calamine::{Cell, Data, DataRef, Range, XlsxError};
-
-    let mut reader = match workbook.worksheet_cells_reader(name) {
-        Ok(reader) => reader,
-        // Match Calamine's handling of chart sheets.
-        Err(XlsxError::NotAWorksheet(_)) => return Ok(Range::empty()),
-        Err(e) => return Err(corrupt(e)),
-    };
-    let mut cells = Vec::new();
-    let (mut min_row, mut min_col) = (u32::MAX, u32::MAX);
-    let (mut max_row, mut max_col) = (0, 0);
-    while let Some(cell) = reader.next_cell().map_err(corrupt)? {
-        if matches!(cell.get_value(), DataRef::Empty) {
-            continue;
-        }
-        let (row, col) = cell.get_position();
-        min_row = min_row.min(row);
-        min_col = min_col.min(col);
-        max_row = max_row.max(row);
-        max_col = max_col.max(col);
-        // Widen before arithmetic, including on 32-bit targets.
-        let height = u64::from(max_row) - u64::from(min_row) + 1;
-        let width = u64::from(max_col) - u64::from(min_col) + 1;
-        if height > MAX_SHEET_CELLS as u64
-            || width > MAX_SHEET_CELLS as u64
-            || height * width > MAX_SHEET_CELLS as u64
-            || cells.len() >= MAX_SHEET_CELLS
-        {
-            return Err(corrupt("Spreadsheet exceeds the cell allocation limit"));
-        }
-        cells.push(Cell::new((row, col), Data::from(cell.get_value().clone())));
-    }
-    // Calamine 0.39 has its own cell limit; ours above fires first.
-    Range::from_sparse(cells).map_err(corrupt)
 }
 
 /// Paragraphs separated by blank lines; single newlines are kept.
@@ -1254,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn spreadsheet_keeps_rendered_row_limit() {
+    fn spreadsheet_keeps_every_row() {
         let file = spreadsheet_fixture(
             r#"<worksheet><sheetData><row><c r="A1"><v>1</v></c></row>
             <row><c r="A5001"><v>2</v></c></row></sheetData></worksheet>"#,
@@ -1264,8 +1191,112 @@ mod tests {
             read_document(file.path()).unwrap(),
             vec![
                 Block::Heading(2, "Sheet".into()),
-                Block::Table(vec![vec!["1".into()]]),
+                Block::Table(vec![vec!["1".into()], vec!["2".into()]]),
             ]
+        );
+    }
+
+    #[test]
+    fn spreadsheet_cells_read_as_shown() {
+        use rust_xlsxwriter::{Format, Workbook};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.xlsx");
+        let mut book = Workbook::new();
+        let sheet = book.add_worksheet();
+        // Serial 46000 is 9 December 2025.
+        for (col, (value, format)) in [
+            (46_000.0, "dd/mm/yyyy"),
+            (46_000.562_5, "dd/mm/yyyy hh:mm"),
+            (0.5625, "hh:mm"),
+            (1.25, "[h]:mm:ss"),
+            (0.25, "0%"),
+            (0.1234, "0.00%"),
+            (-0.5, "0%;[Red]-0%"),
+            (25.0, "0\"%\""),
+            (0.25, "0.00"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let format = Format::new().set_num_format(format);
+            sheet
+                .write_with_format(0, col as u16, value, &format)
+                .unwrap();
+        }
+        book.save(&file).unwrap();
+        let blocks = read_document(&file).unwrap();
+        let Block::Table(rows) = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            rows[0],
+            [
+                "2025-12-09",
+                "2025-12-09 13:30",
+                "13:30",
+                "30:00:00",
+                "25%",
+                "12.34%",
+                "-50%",
+                "25",
+                "0.25",
+            ]
+        );
+    }
+
+    #[test]
+    fn old_and_utf16_text_files_read_correctly() {
+        let hebrew = "שלום לכולם, זהו קובץ טקסט ישן שנשמר בעורך של חלונות.";
+        let russian = "Привет, это старый текстовый файл, сохранённый в Windows.";
+        let utf16 = |text: &str, bom: bool, big: bool| -> Vec<u8> {
+            let units = bom.then_some(0xFEFF).into_iter().chain(text.encode_utf16());
+            units
+                .flat_map(|u| {
+                    if big {
+                        u.to_be_bytes()
+                    } else {
+                        u.to_le_bytes()
+                    }
+                })
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let english = "Plain text saved as UTF-16.";
+        for (bytes, expected) in [
+            (
+                encoding_rs::WINDOWS_1255.encode(hebrew).0.into_owned(),
+                hebrew,
+            ),
+            (
+                encoding_rs::WINDOWS_1251.encode(russian).0.into_owned(),
+                russian,
+            ),
+            (
+                encoding_rs::WINDOWS_1252
+                    .encode("Größe: 5 €, naïve café")
+                    .0
+                    .into_owned(),
+                "Größe: 5 €, naïve café",
+            ),
+            (utf16(hebrew, true, false), hebrew),
+            (utf16(hebrew, true, true), hebrew),
+            (utf16(english, false, false), english),
+            (utf16(english, false, true), english),
+            ([b"\xEF\xBB\xBF", hebrew.as_bytes()].concat(), hebrew),
+            (hebrew.as_bytes().to_vec(), hebrew),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read_text(&path).unwrap(), expected);
+        }
+        // A page says its own encoding.
+        let page =
+            "<html><head><meta charset=\"windows-1255\"></head><body><p>אב</p></body></html>";
+        let path = dir.path().join("a.html");
+        std::fs::write(&path, encoding_rs::WINDOWS_1255.encode(page).0).unwrap();
+        assert_eq!(
+            read_document(&path).unwrap(),
+            [Block::Paragraph(vec![Span::plain("אב")])]
         );
     }
 

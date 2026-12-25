@@ -3,6 +3,7 @@ use super::*;
 use crate::options::MediaToolOptions;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[derive(Clone)]
 struct Draft {
     /// Different for every draft. It names the cover dialog, so a cover chosen
     /// for a file that was removed never lands on the same file added again.
@@ -88,7 +89,7 @@ impl Draft {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct TagEditor {
     selected: Option<PathBuf>,
     drafts: HashMap<PathBuf, Draft>,
