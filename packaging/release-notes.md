@@ -1,32 +1,9 @@
 ## What's new
 
-### Arabic
-- FMX is now available in Arabic, with a mirrored layout. Choose it in Settings → General.
-- In Hebrew and Arabic, numbers stay beside their units, and drop-downs and scroll bars are mirrored.
-
-### Nothing gets lost
-- Stopping a long recording keeps it.
-- FMX asks before closing while jobs are unfinished.
-- The queue keeps working while the window is minimized.
-- One unreadable CD track no longer throws away the others.
-- Cancel and Stop end downloads and picture jobs completely.
-
-### Video and sound
-- Phone and camera videos with extra tracks, portrait videos and odd sizes convert correctly.
-- Joining clips keeps the sound when one of them is silent.
-- Normalize works with more sound rates.
-
-### Pictures and documents
-- Phone photos stay upright, and long picture strips are no longer cut off.
-- PDFs made by FMX show Hebrew and Arabic text.
-- Spreadsheets become PDFs with every row, and with readable dates and percentages.
-- Old text files and subtitles open in the right encoding.
-
-### Window
-- Slow network disks and open file dialogs no longer freeze the window.
-- The welcome guide fits small windows in every language.
-- Text on selected choices is easier to read in dark mode.
-- New files go to the Downloads, Pictures, Videos and Music folders your desktop uses.
+### Newer bundled tools
+- yt-dlp is now 2026.12.12, up from 2026.12.06.
+- FFmpeg and ffprobe are the newest 9.1 build, n9.1-63, up from n9.1-12.
+- Nothing else in the app changed in this version.
 
 ## Download
 
