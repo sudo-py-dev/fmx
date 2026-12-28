@@ -402,19 +402,28 @@ impl FmxApp {
 
     // ── Toolbar ─────────────────────────────────────────────────────────
 
-    /// "Change…" (and "Reset" once changed) beside the sentence that says
-    /// where the files will be saved.
+    /// "Change…" (and "Same folder" or "Reset" once changed) beside the
+    /// sentence that says where the files will be saved.
     /// How wide [`Self::output_dir_picker`] draws its buttons.
     fn output_dir_picker_width(&self, ui: &egui::Ui) -> f32 {
         let change =
             widgets::button_width(ui, Some(icons::FOLDER), tr("action.change"), Size::Small);
         match self.settings.output_dir {
             Some(_) => {
+                let (icon, label) = self.output_dir_reset_label();
                 change
                     + ui.spacing().item_spacing.x
-                    + widgets::button_width(ui, Some(icons::X), tr("action.reset"), Size::Small)
+                    + widgets::button_width(ui, Some(icon), label, Size::Small)
             }
             None => change,
+        }
+    }
+
+    fn output_dir_reset_label(&self) -> (&'static str, &'static str) {
+        if jobs::saves_beside_source(self.tool) {
+            (icons::FOLDER_OPEN, tr("action.same_folder"))
+        } else {
+            (icons::X, tr("action.reset"))
         }
     }
 
@@ -433,18 +442,19 @@ impl FmxApp {
         }) {
             self.settings.output_dir = Some(dir);
         }
-        if self.settings.output_dir.is_some()
-            && widgets::button(
-                ui,
-                Some(icons::X),
-                tr("action.reset"),
-                Kind::Ghost,
-                Size::Small,
-            )
-            .on_hover_text(tr("hint.output_reset"))
-            .clicked()
-        {
-            self.settings.output_dir = None;
+        if self.settings.output_dir.is_some() {
+            let (icon, label) = self.output_dir_reset_label();
+            let hint = if jobs::saves_beside_source(self.tool) {
+                tr("hint.output_same_folder")
+            } else {
+                tr("hint.output_reset")
+            };
+            if widgets::button(ui, Some(icon), label, Kind::Ghost, Size::Small)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.settings.output_dir = None;
+            }
         }
     }
 

@@ -59,10 +59,12 @@ pub fn args(
         .to_str()
         .ok_or("section.output_settings")?
         .replace('%', "%%");
+    // Title and id are both truncated: a long generic id used to push the
+    // `.part` name past NAME_MAX, so the download failed or vanished.
     let name = if opts.playlist {
-        "%(playlist_title,title).100B/%(playlist_index)03d - %(title).150B [%(id)s].%(ext)s"
+        "%(playlist_title,title).80B/%(playlist_index)03d - %(title).100B [%(id).32B].%(ext)s"
     } else {
-        "%(title).150B [%(id)s].%(ext)s"
+        "%(title).120B [%(id).32B].%(ext)s"
     };
     let mut template = OsString::from(&escaped_out);
     template.push(std::path::MAIN_SEPARATOR_STR);
@@ -76,6 +78,17 @@ pub fn args(
         "--no-mtime",
         // Titles keep their own letters but lose characters Windows forbids.
         "--windows-filenames",
+        // Keep the final name, plus `.part`, inside a single path component.
+        "--trim-filenames",
+        "200",
+        // Never replace a file that is already in the folder.
+        "--no-overwrites",
+        // `--print` would otherwise silence the progress lines FMX reads.
+        "--progress",
+        // Keep the download itself even though a path is printed afterwards.
+        "--no-simulate",
+        "--print",
+        "after_move:filepath",
         "--progress-template",
         PROGRESS_TEMPLATE,
         if opts.playlist {
@@ -172,7 +185,7 @@ pub fn args(
             // Explicit absolute chapter output prevents yt-dlp's default from
             // writing split files into the application's working directory.
             let chapter = Path::new(&escaped_out).join(
-                "%(title).150B [%(id)s] - %(section_number)03d - %(section_title).100B.%(ext)s",
+                "%(title).100B [%(id).32B] - %(section_number)03d - %(section_title).80B.%(ext)s",
             );
             let mut template = OsString::from("chapter:");
             template.push(chapter);
@@ -523,6 +536,173 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
         fraction: None,
         detail: tr(step).to_owned(),
     })
+}
+
+/// Temporary or sidecar names that are not a finished download.
+pub fn is_partial_download_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".part")
+        || lower.ends_with(".ytdl")
+        || lower.ends_with(".temp")
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".part-frag")
+        || lower.contains(".fhls-")
+        || is_format_fragment(&lower)
+}
+
+fn is_format_fragment(lower: &str) -> bool {
+    // yt-dlp writes `title.f137.mp4` / `title.f140.m4a` before merging.
+    let Some((stem, _)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    stem.rsplit_once(".f")
+        .is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn is_archive_name(name: &str) -> bool {
+    name.starts_with(".fmx-archive-") && name.ends_with(".txt")
+}
+
+/// A finished download file: present, non-empty, and not a leftover temp name.
+pub fn is_finished_download(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    if is_archive_name(&name) || is_partial_download_name(&name) {
+        return false;
+    }
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// Turns a hidden download name into a visible one: `...clip.mp4` → `_clip.mp4`.
+pub fn visible_download_name(name: &str) -> String {
+    let trimmed = name.trim_start_matches('.');
+    if trimmed.is_empty() {
+        "_download".to_owned()
+    } else if trimmed.len() == name.len() {
+        name.to_owned()
+    } else {
+        format!("_{trimmed}")
+    }
+}
+
+fn unique_visible_path(dir: &Path, name: &str) -> PathBuf {
+    let mut candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".to_owned());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..10_000 {
+        candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem} (new){ext}"))
+}
+
+/// Renames download files whose names start with `.`, which file managers hide.
+pub fn unveil_hidden_downloads(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut renamed = Vec::new();
+    unveil_hidden_in(dir, &mut renamed)?;
+    Ok(renamed)
+}
+
+fn unveil_hidden_in(dir: &Path, renamed: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if name.starts_with('.') {
+                continue;
+            }
+            unveil_hidden_in(&path, renamed)?;
+            continue;
+        }
+        if !name.starts_with('.') || is_archive_name(&name) || is_partial_download_name(&name) {
+            continue;
+        }
+        let visible = unique_visible_path(dir, &visible_download_name(&name));
+        std::fs::rename(&path, &visible)?;
+        renamed.push(visible);
+    }
+    Ok(())
+}
+
+/// Every finished file currently in `dir`, including playlist subfolders.
+pub fn collect_download_outputs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    collect_download_outputs_in(dir, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_download_outputs_in(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            collect_download_outputs_in(&path, files)?;
+        } else if is_finished_download(&path) {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Files that appeared in `dir` after a download, ignoring leftovers already there.
+pub fn new_download_outputs(
+    dir: &Path,
+    before: &std::collections::HashSet<PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
+    Ok(collect_download_outputs(dir)?
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .collect())
+}
+
+/// True when yt-dlp skipped because the archive already listed this video.
+pub fn download_was_archived(lines: &[String]) -> bool {
+    lines.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("already been recorded in the archive")
+            || lower.contains("has already been downloaded")
+    })
+}
+
+/// Absolute paths yt-dlp printed after moving a finished file into place.
+pub fn parse_finished_path(line: &str) -> Option<PathBuf> {
+    let line = line.trim();
+    if line.is_empty()
+        || line.starts_with('[')
+        || line.starts_with(PROGRESS_TAG)
+        || line.starts_with("FMX|")
+    {
+        return None;
+    }
+    let path = PathBuf::from(line);
+    path.is_absolute().then_some(path)
 }
 
 /// What a link points to, shown before downloading.
@@ -1034,6 +1214,11 @@ mod tests {
         );
         assert!(t.contains("--yes-playlist"));
         assert!(t.contains("%(playlist_index)03d"));
+        assert!(t.contains("--trim-filenames 200"));
+        assert!(t.contains("--no-overwrites"));
+        assert!(t.contains("--no-simulate"));
+        assert!(t.contains("--print after_move:filepath"));
+        assert!(t.contains("[%(id).32B]"));
         assert!(t.contains("--sub-langs=en,es --embed-subs"), "{t}");
         assert!(t.contains("--limit-rate 500K"));
     }
@@ -1242,5 +1427,113 @@ mod tests {
         let info = parse_info(list).expect("playlist");
         assert_eq!(info.playlist_count, Some(3));
         assert_eq!(info.thumbnail, None);
+    }
+
+    #[test]
+    fn default_download_args_keep_progress_and_safe_names() {
+        let t = build(&DownloadOptions::default());
+        assert!(t.contains("--windows-filenames"));
+        assert!(t.contains("--trim-filenames 200"));
+        assert!(t.contains("--no-overwrites"));
+        assert!(t.contains("--progress"));
+        assert!(t.contains("--no-simulate"));
+        assert!(t.contains("--print after_move:filepath"));
+        assert!(t.contains("%(title).120B [%(id).32B].%(ext)s"), "{t}");
+        assert!(!t.contains("%(title).150B [%(id)s]"), "{t}");
+    }
+
+    #[test]
+    fn finished_paths_and_partial_names_are_distinguished() {
+        let dir = if cfg!(windows) {
+            PathBuf::from(r"C:\out")
+        } else {
+            PathBuf::from("/out")
+        };
+        let finished = dir.join("Clip [abc].mp4");
+        assert_eq!(
+            parse_finished_path(finished.to_str().unwrap()).as_deref(),
+            Some(finished.as_path())
+        );
+        assert!(parse_finished_path("FMX|1|2|3|4|5|NA|NA").is_none());
+        assert!(parse_finished_path("[download] Destination: x").is_none());
+        assert!(parse_finished_path("relative.mp4").is_none());
+        for name in [
+            "clip.mp4.part",
+            "clip.f137.mp4",
+            "clip.f140.m4a",
+            "clip.ytdl",
+            "clip.temp",
+        ] {
+            assert!(is_partial_download_name(name), "{name}");
+        }
+        assert!(!is_partial_download_name("clip.mp4"));
+        assert!(!is_partial_download_name("clip.info.json"));
+        assert_eq!(visible_download_name("...dots.mp4"), "_dots.mp4");
+        assert_eq!(visible_download_name("clip.mp4"), "clip.mp4");
+        assert!(download_was_archived(&[
+            "[download] source has already been recorded in the archive".into()
+        ]));
+        assert!(download_was_archived(&[
+            "[download] /out/clip.mp4 has already been downloaded".into()
+        ]));
+    }
+
+    #[test]
+    fn download_output_scan_finds_visible_files_and_unhides_dot_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("keep.mp4"), b"video").unwrap();
+        std::fs::write(dir.path().join("clip.mp4.part"), b"partial").unwrap();
+        std::fs::write(dir.path().join("clip.f137.mp4"), b"frag").unwrap();
+        std::fs::write(
+            dir.path()
+                .join(".fmx-archive-Video-mp4-0-full-false-false.txt"),
+            b"id",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("...hidden [id].mp4"), b"hidden").unwrap();
+        std::fs::write(dir.path().join("empty.mp4"), b"").unwrap();
+        let nested = dir.path().join("Playlist");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("001 - Song [id].mp3"), b"audio").unwrap();
+
+        unveil_hidden_downloads(dir.path()).unwrap();
+        assert!(dir.path().join("_hidden [id].mp4").is_file());
+        assert!(!dir.path().join("...hidden [id].mp4").exists());
+
+        let found = collect_download_outputs(dir.path()).unwrap();
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "keep.mp4"), "{names:?}");
+        assert!(names.iter().any(|n| n == "_hidden [id].mp4"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "001 - Song [id].mp3"),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.ends_with(".part")));
+        assert!(!names.iter().any(|n| n.contains(".f137.")));
+        assert!(!names.iter().any(|n| n == "empty.mp4"));
+        assert!(!names.iter().any(|n| n.starts_with(".fmx-archive-")));
+
+        let before = found.iter().cloned().collect();
+        std::fs::write(dir.path().join("fresh.webm"), b"new").unwrap();
+        let added = new_download_outputs(dir.path(), &before).unwrap();
+        assert_eq!(added, vec![dir.path().join("fresh.webm")]);
+        assert!(is_finished_download(&dir.path().join("fresh.webm")));
+        assert!(!is_finished_download(&dir.path().join("clip.mp4.part")));
+    }
+
+    #[test]
+    fn hidden_rename_does_not_clobber_an_existing_visible_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("_clip.mp4"), b"old").unwrap();
+        std::fs::write(dir.path().join(".clip.mp4"), b"new").unwrap();
+        unveil_hidden_downloads(dir.path()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("_clip.mp4")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(dir.path().join("_clip (1).mp4")).unwrap(),
+            b"new"
+        );
     }
 }

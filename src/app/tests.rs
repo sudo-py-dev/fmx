@@ -200,3 +200,49 @@ fn rotate_tool_has_inline_preview() {
         Some(PreviewMode::ROTATION)
     );
 }
+
+#[test]
+fn ready_summary_names_same_folder_and_custom_folder() {
+    let ctx = egui::Context::default();
+    let mut app = test_app(&ctx);
+    app.tool = Tool::ToVideo(crate::catalog::VideoFormat::Mp4);
+    app.files = vec![PathBuf::from("/videos/a/one.mkv")];
+    app.settings.output_dir = None;
+    let same = app.ready_summary();
+    assert!(same.contains(tr("ready.beside_source")), "{same}");
+
+    app.files = vec![
+        PathBuf::from("/videos/a/one.mkv"),
+        PathBuf::from("/videos/b/two.mkv"),
+    ];
+    let each = app.ready_summary();
+    assert!(each.contains(tr("ready.beside_each_source")), "{each}");
+
+    app.settings.output_dir = Some(PathBuf::from("/tmp/Downloads"));
+    let custom = app.ready_summary();
+    assert!(custom.contains("Downloads"), "{custom}");
+
+    app.settings.output_dir = None;
+    app.tool = Tool::Download;
+    app.files.clear();
+    app.url = "https://example.com/v".into();
+    let download = app.ready_summary();
+    assert!(download.contains(tr("ready.in_downloads")), "{download}");
+}
+
+#[test]
+fn reset_and_same_folder_clear_a_custom_output_directory() {
+    let ctx = egui::Context::default();
+    let mut app = test_app(&ctx);
+    app.tool = Tool::Trim;
+    app.settings.output_dir = Some(PathBuf::from("/tmp/out"));
+    assert!(jobs::saves_beside_source(app.tool));
+    app.settings.output_dir = None;
+    assert!(app.settings.output_dir.is_none());
+
+    app.tool = Tool::Download;
+    app.settings.output_dir = Some(PathBuf::from("/tmp/out"));
+    assert!(!jobs::saves_beside_source(app.tool));
+    app.settings.output_dir = None;
+    assert!(app.ready_summary().contains(tr("ready.in_downloads")));
+}

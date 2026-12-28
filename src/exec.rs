@@ -26,12 +26,14 @@ use crate::publish;
 use crate::sheet;
 
 mod documents;
+/// Jobs that end early, with a script standing in for ffmpeg.
+#[cfg(all(test, target_os = "linux"))]
+mod download_tests;
 /// End-to-end runs against real programs. Skipped unless `FMX_FFMPEG` points
 /// at ffmpeg: `FMX_FFMPEG=/usr/bin/ffmpeg cargo test e2e -- --nocapture`.
 /// Document/ISO tools run when their programs are on `PATH`.
 #[cfg(test)]
 pub mod e2e;
-/// Jobs that end early, with a script standing in for ffmpeg.
 #[cfg(all(test, target_os = "linux"))]
 mod early_end_tests;
 #[cfg(test)]
@@ -177,6 +179,91 @@ fn need(toolbox: &Toolbox, ext: External) -> Result<&Path, JobError> {
     toolbox.get(ext).ok_or(JobError::Missing(ext))
 }
 
+/// Downloads into `spec.output` and refuses to report success unless a
+/// finished file is actually on disk afterwards.
+fn run_download(
+    spec: &JobSpec,
+    toolbox: &Toolbox,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(f32),
+    on_detail: &mut dyn FnMut(String),
+) -> Result<(), JobError> {
+    let url = spec
+        .url
+        .as_deref()
+        .filter(|u| docs::is_web_url(u))
+        .ok_or(JobError::BadUrl)?;
+    let ffmpeg = need(toolbox, External::Ffmpeg)?;
+    let ytdlp = need(toolbox, External::YtDlp)?;
+    let out = spec.output.as_path();
+    std::fs::create_dir_all(out).map_err(JobError::Io)?;
+    crate::jobs::prepare_output_dir(out, true)?;
+    let before: std::collections::HashSet<_> = download::collect_download_outputs(out)
+        .map_err(JobError::Io)?
+        .into_iter()
+        .collect();
+
+    let mut lines = Vec::new();
+    let mut run =
+        |opts: &crate::options::DownloadOptions, lines: &mut Vec<String>| -> Result<(), JobError> {
+            let args = download::args(url, out, ffmpeg, opts).map_err(|key| {
+                JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned()))
+            })?;
+            process::run(ytdlp, &args, StopMode::Kill, cancel, |line| {
+                lines.push(line.to_owned());
+                if let Some(progress) = download::parse_progress(line) {
+                    if let Some(fraction) = progress.fraction {
+                        on_progress(fraction);
+                    }
+                    on_detail(progress.detail);
+                }
+            })
+            .map_err(|e| match e {
+                RunError::Failed { .. } => JobError::DownloadFailed(e),
+                e => JobError::Run(e),
+            })
+        };
+
+    let mut result = run(&spec.options.download, &mut lines);
+    let mut finished = download_finished(out, &before, &lines)?;
+    // The archive can skip a video whose file was later deleted. Fetch it again.
+    if result.is_ok()
+        && finished.is_empty()
+        && (spec.options.download.remember_downloads || download::download_was_archived(&lines))
+    {
+        let mut retry = spec.options.download.clone();
+        retry.remember_downloads = false;
+        lines.clear();
+        result = run(&retry, &mut lines);
+        finished = download_finished(out, &before, &lines)?;
+    }
+    result?;
+    if finished.is_empty() {
+        return Err(JobError::NoOutput);
+    }
+    Ok(())
+}
+
+fn download_finished(
+    out: &Path,
+    before: &std::collections::HashSet<PathBuf>,
+    lines: &[String],
+) -> Result<Vec<PathBuf>, JobError> {
+    let _ = download::unveil_hidden_downloads(out);
+    let mut finished = download::new_download_outputs(out, before).map_err(JobError::Io)?;
+    if finished.is_empty() {
+        // A skipped re-download leaves the earlier file in place.
+        for line in lines {
+            if let Some(path) = download::parse_finished_path(line)
+                && download::is_finished_download(&path)
+            {
+                finished.push(path);
+            }
+        }
+    }
+    Ok(finished)
+}
+
 fn first_input(spec: &JobSpec) -> Result<&Path, JobError> {
     spec.inputs
         .first()
@@ -286,36 +373,7 @@ fn run_tool(
             )
             .map_err(JobError::Run)
         }
-        Tool::Download => {
-            let url = spec
-                .url
-                .as_deref()
-                .filter(|u| docs::is_web_url(u))
-                .ok_or(JobError::BadUrl)?;
-            let ffmpeg = need(toolbox, External::Ffmpeg)?;
-            let args = download::args(url, out, ffmpeg, &opts.download).map_err(|key| {
-                JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned()))
-            })?;
-            std::fs::create_dir_all(out).map_err(JobError::Io)?;
-            process::run(
-                need(toolbox, External::YtDlp)?,
-                &args,
-                StopMode::Kill,
-                cancel,
-                |line| {
-                    if let Some(progress) = download::parse_progress(line) {
-                        if let Some(fraction) = progress.fraction {
-                            on_progress(fraction);
-                        }
-                        on_detail(progress.detail);
-                    }
-                },
-            )
-            .map_err(|e| match e {
-                RunError::Failed { .. } => JobError::DownloadFailed(e),
-                e => JobError::Run(e),
-            })
-        }
+        Tool::Download => run_download(spec, toolbox, cancel, on_progress, on_detail),
         Tool::Screenshot => {
             take_screenshot(
                 out,
