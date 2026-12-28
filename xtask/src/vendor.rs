@@ -21,12 +21,12 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 const BTBN: &str =
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-26-12-40";
-const BTBN_BUILD: &str = "ffmpeg-n9.1-63-g97bfcd7fe3";
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27";
+const BTBN_BUILD: &str = "ffmpeg-n9.1-68-g08fe207199";
 const RIEDL: &str = "https://ffmpeg.martin-riedl.de/download/macos";
 const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12";
 /// Release tag the bundle workflow publishes (`cargo xtask bundle-tag`).
-pub const BUNDLE_TAG: &str = "tools-ffmpeg-9.1-ytdlp-2026.12.12";
+pub const BUNDLE_TAG: &str = "tools-ffmpeg-9.1-ytdlp-2026.12.12-r2";
 const FFMPEG_VERSION: &str = "9.1";
 const YTDLP_VERSION: &str = "2026.12.12";
 
@@ -35,15 +35,15 @@ fn btbn_shared(platform: &str) -> Option<(String, &'static str)> {
     let (suffix, sha) = match platform {
         "linux64" => (
             "linux64-gpl-shared-9.1.tar.xz",
-            "cb1a5cc4a399d8bad3402dc5a7a39ff24dd47e4681b223b6b5d3d455247f7235", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "c532688bf168562023588da367af26f685b3c8eb603d775364f1fd2f5be1a78b", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "linuxarm64" => (
             "linuxarm64-gpl-shared-9.1.tar.xz",
-            "26246bb6885b8518e484b9d626cbf3ff1ea3499fd6f48d689160148050e5677c", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "fc46844763034f62ce2dbc19c857fb5a756a11c8a6591b58ffc931391aec2a9d", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         "win64" => (
             "win64-gpl-shared-9.1.zip",
-            "2dd913d1165522d73191f5c740e473416f56b29d6606c5099e3fc24e6977b4ca", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
+            "31780f176fefa735782d0d8beed1a0653c30a130ca742ce6c3b1a11d37114ddd", // DevSkim: ignore DS173237 because this is a public SHA-256 pin, not a secret.
         ),
         _ => return None,
     };
