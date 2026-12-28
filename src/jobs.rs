@@ -410,14 +410,27 @@ fn default_dir(named: Option<PathBuf>, usual: &str) -> PathBuf {
     if preferred.is_dir() { preferred } else { home }
 }
 
+/// The usual folder name for a tool with no source file. This does not touch
+/// the filesystem, so the ready screen can classify a tool while drawing.
+pub fn default_output_folder_name(tool: Tool) -> Option<&'static str> {
+    Some(match tool {
+        Tool::Download => "Downloads",
+        Tool::Screenshot => "Pictures",
+        Tool::Record | Tool::DiscToIso => "Videos",
+        Tool::RecordAudio | Tool::CdToAudio => "Music",
+        _ => return None,
+    })
+}
+
 /// The folder a tool with no source file saves to when no output folder is
 /// set, or `None` when the tool saves beside its source files.
 pub fn default_output_dir(tool: Tool) -> Option<PathBuf> {
-    let (named, usual) = match tool {
-        Tool::Download => (dirs::download_dir(), "Downloads"),
-        Tool::Screenshot => (dirs::picture_dir(), "Pictures"),
-        Tool::Record | Tool::DiscToIso => (dirs::video_dir(), "Videos"),
-        Tool::RecordAudio | Tool::CdToAudio => (dirs::audio_dir(), "Music"),
+    let usual = default_output_folder_name(tool)?;
+    let named = match tool {
+        Tool::Download => dirs::download_dir(),
+        Tool::Screenshot => dirs::picture_dir(),
+        Tool::Record | Tool::DiscToIso => dirs::video_dir(),
+        Tool::RecordAudio | Tool::CdToAudio => dirs::audio_dir(),
         _ => return None,
     };
     Some(default_dir(named, usual))
@@ -425,7 +438,7 @@ pub fn default_output_dir(tool: Tool) -> Option<PathBuf> {
 
 /// Whether this tool writes beside a local source file when no folder is chosen.
 pub fn saves_beside_source(tool: Tool) -> bool {
-    default_output_dir(tool).is_none() && tool.input_kind() != InputKind::Device
+    default_output_folder_name(tool).is_none() && tool.input_kind() != InputKind::Device
 }
 
 /// The folder one job writes into: the chosen folder, the tool's default
@@ -442,6 +455,8 @@ pub fn job_output_dir(
         return Ok(dir);
     }
     let input = first_input.ok_or_else(|| JobError::OutputMissing(PathBuf::from(".")))?;
+    let absolute = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
+    let input = absolute.as_path();
     let parent = input
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -553,14 +568,10 @@ pub fn plan_jobs(
         output,
         options: sel.options.clone(),
     };
-    // Only tools without a source file have a folder of their own.
-    let dir = job_output_dir(
-        tool,
-        sel.output_dir,
-        sel.files.first().map(PathBuf::as_path),
-    )?;
     match tool {
         Tool::Download => {
+            // Only tools without a source file have a folder of their own.
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
             if !docs::is_web_url(sel.url) {
                 return Err(JobError::BadUrl);
             }
@@ -568,6 +579,7 @@ pub fn plan_jobs(
             return Ok(vec![spec(Vec::new(), Some(sel.url.trim().to_owned()), dir)]);
         }
         Tool::Screenshot => {
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
             prepare_output_dir(&dir, true)?;
             let output = allocate_output(
                 &dir,
@@ -580,6 +592,7 @@ pub fn plan_jobs(
             return Ok(vec![spec(Vec::new(), None, output)]);
         }
         Tool::Record | Tool::RecordAudio => {
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
             prepare_output_dir(&dir, true)?;
             let audio = sel.tool == Tool::RecordAudio;
             let output = allocate_output(
@@ -1226,6 +1239,26 @@ mod tests {
         assert_eq!(jobs[1].output, b.path().join("two.mp3"));
         assert!(saves_beside_source(Tool::ToAudio(AudioFormat::Mp3)));
         assert!(!saves_beside_source(Tool::Download));
+    }
+
+    #[test]
+    fn a_relative_source_name_saves_beside_the_current_folder() {
+        let dir = job_output_dir(Tool::Trim, None, Some(Path::new("clip.mkv"))).unwrap();
+        assert_eq!(dir, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn missing_inputs_keep_the_input_count_error() {
+        let opts = Options::default();
+        let err =
+            plan_jobs(&select(Tool::Trim, &[], None, &opts), &mut HashSet::new()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                JobError::Plan(PlanError::WrongInputCount { needed: 1, got: 0 })
+            ),
+            "{err}"
+        );
     }
 
     #[test]

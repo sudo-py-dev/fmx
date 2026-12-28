@@ -110,16 +110,23 @@ impl FmxApp {
             // Downloads have no source file; they go to the Downloads folder.
             (None, Tool::Download) => tr("ready.in_downloads").to_owned(),
             // Recordings, screenshots and discs have no source folder either.
-            (None, tool) if jobs::default_output_dir(tool).is_some() => match &self.look.folder {
-                Some((of, dir)) if *of == tool => {
-                    trf("ready.in_folder", &[("folder", &file_name(dir))])
+            (None, tool) if jobs::default_output_folder_name(tool).is_some() => {
+                match &self.look.folder {
+                    Some((of, dir)) if *of == tool => {
+                        trf("ready.in_folder", &[("folder", &file_name(dir))])
+                    }
+                    _ => trf(
+                        "ready.in_folder",
+                        &[(
+                            "folder",
+                            &jobs::default_output_folder_name(tool).unwrap_or("Downloads"),
+                        )],
+                    ),
                 }
-                _ => jobs::default_output_dir(tool).map_or_else(
-                    || tr("need.disk").to_owned(),
-                    |dir| trf("ready.in_folder", &[("folder", &file_name(&dir))]),
-                ),
-            },
-            _ if self.source_folders_differ() => tr("ready.beside_each_source").to_owned(),
+            }
+            _ if self.tool.arity() == InputArity::EachFile && self.source_folders_differ() => {
+                tr("ready.beside_each_source").to_owned()
+            }
             _ => tr("ready.beside_source").to_owned(),
         };
         match self.job_count() {

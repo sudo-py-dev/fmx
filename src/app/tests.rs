@@ -218,6 +218,12 @@ fn ready_summary_names_same_folder_and_custom_folder() {
     let each = app.ready_summary();
     assert!(each.contains(tr("ready.beside_each_source")), "{each}");
 
+    app.tool = Tool::JoinVideo;
+    let joined = app.ready_summary();
+    assert!(joined.contains(tr("ready.beside_source")), "{joined}");
+    assert!(!joined.contains(tr("ready.beside_each_source")), "{joined}");
+    app.tool = Tool::ToVideo(crate::catalog::VideoFormat::Mp4);
+
     app.settings.output_dir = Some(PathBuf::from("/tmp/Downloads"));
     let custom = app.ready_summary();
     assert!(custom.contains("Downloads"), "{custom}");

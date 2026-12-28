@@ -198,34 +198,34 @@ fn run_download(
     let out = spec.output.as_path();
     std::fs::create_dir_all(out).map_err(JobError::Io)?;
     crate::jobs::prepare_output_dir(out, true)?;
-    let before: std::collections::HashSet<_> = download::collect_download_outputs(out)
-        .map_err(JobError::Io)?
-        .into_iter()
-        .collect();
+    // Each run writes into its own folder so a parallel job's file cannot
+    // count as this download, and a failed run cannot rename the user's files.
+    let stage = DownloadStage::create(out)?;
 
     let mut lines = Vec::new();
-    let mut run =
-        |opts: &crate::options::DownloadOptions, lines: &mut Vec<String>| -> Result<(), JobError> {
-            let args = download::args(url, out, ffmpeg, opts).map_err(|key| {
-                JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned()))
-            })?;
-            process::run(ytdlp, &args, StopMode::Kill, cancel, |line| {
-                lines.push(line.to_owned());
-                if let Some(progress) = download::parse_progress(line) {
-                    if let Some(fraction) = progress.fraction {
-                        on_progress(fraction);
-                    }
-                    on_detail(progress.detail);
+    let mut run = |opts: &crate::options::DownloadOptions,
+                   lines: &mut Vec<String>|
+     -> Result<(), JobError> {
+        let args = download::args_into(url, stage.path(), out, ffmpeg, opts).map_err(|key| {
+            JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned()))
+        })?;
+        process::run(ytdlp, &args, StopMode::Kill, cancel, |line| {
+            lines.push(line.to_owned());
+            if let Some(progress) = download::parse_progress(line) {
+                if let Some(fraction) = progress.fraction {
+                    on_progress(fraction);
                 }
-            })
-            .map_err(|e| match e {
-                RunError::Failed { .. } => JobError::DownloadFailed(e),
-                e => JobError::Run(e),
-            })
-        };
+                on_detail(progress.detail);
+            }
+        })
+        .map_err(|e| match e {
+            RunError::Failed { .. } => JobError::DownloadFailed(e),
+            e => JobError::Run(e),
+        })
+    };
 
     let mut result = run(&spec.options.download, &mut lines);
-    let mut finished = download_finished(out, &before, &lines)?;
+    let mut finished = download_finished(stage.path(), out, &lines)?;
     // The archive can skip a video whose file was later deleted. Fetch it again.
     if result.is_ok()
         && finished.is_empty()
@@ -235,7 +235,7 @@ fn run_download(
         retry.remember_downloads = false;
         lines.clear();
         result = run(&retry, &mut lines);
-        finished = download_finished(out, &before, &lines)?;
+        finished = download_finished(stage.path(), out, &lines)?;
     }
     result?;
     if finished.is_empty() {
@@ -244,24 +244,60 @@ fn run_download(
     Ok(())
 }
 
-fn download_finished(
-    out: &Path,
-    before: &std::collections::HashSet<PathBuf>,
-    lines: &[String],
-) -> Result<Vec<PathBuf>, JobError> {
-    let _ = download::unveil_hidden_downloads(out);
-    let mut finished = download::new_download_outputs(out, before).map_err(JobError::Io)?;
-    if finished.is_empty() {
-        // A skipped re-download leaves the earlier file in place.
-        for line in lines {
-            if let Some(path) = download::parse_finished_path(line)
-                && download::is_finished_download(&path)
-            {
-                finished.push(path);
-            }
+struct DownloadStage {
+    path: PathBuf,
+}
+
+impl DownloadStage {
+    fn create(out: &Path) -> Result<Self, JobError> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = out.join(format!(
+            ".fmx-download-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).map_err(JobError::Io)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for DownloadStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn download_finished(stage: &Path, out: &Path, lines: &[String]) -> Result<Vec<PathBuf>, JobError> {
+    let _ = download::unveil_hidden_downloads(stage);
+    let staged = download::collect_download_outputs(stage).map_err(JobError::Io)?;
+    if !staged.is_empty() {
+        return download::publish_download_outputs(stage, out).map_err(JobError::Io);
+    }
+    // A skipped re-download leaves the earlier file in the destination.
+    let mut finished = Vec::new();
+    for line in lines {
+        if let Some(path) = download::parse_finished_path(line)
+            && path_is_inside(&path, out)
+            && download::is_finished_download(&path)
+        {
+            finished.push(path);
         }
     }
     Ok(finished)
+}
+
+fn path_is_inside(path: &Path, dir: &Path) -> bool {
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let Ok(dir) = std::path::absolute(dir) else {
+        return false;
+    };
+    path.starts_with(&dir)
 }
 
 fn first_input(spec: &JobSpec) -> Result<&Path, JobError> {

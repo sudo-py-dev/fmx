@@ -98,6 +98,31 @@ exit 0
 }
 
 #[test]
+fn preexisting_hidden_files_are_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ytdlp = write_script(
+        dir.path(),
+        "yt-dlp",
+        &format!(
+            "{RESOLVE_OUT}
+printf 'video' > \"$dir/Clip [abc].mp4\"
+echo \"$dir/Clip [abc].mp4\"
+"
+        ),
+    );
+    let ffmpeg = write_script(dir.path(), "ffmpeg", "exit 0");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join(".user-notes"), b"keep").unwrap();
+    let spec = download_spec(&out);
+    let toolbox = Toolbox::with_programs([(External::YtDlp, ytdlp), (External::Ffmpeg, ffmpeg)]);
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("download");
+    assert_eq!(std::fs::read(out.join(".user-notes")).unwrap(), b"keep");
+    assert!(!out.join("_user-notes").exists());
+    assert!(out.join("Clip [abc].mp4").is_file());
+}
+
+#[test]
 fn hidden_download_names_are_made_visible() {
     let script = format!(
         "{RESOLVE_OUT}
@@ -207,6 +232,10 @@ fn bundled_download_tools() -> Option<(PathBuf, PathBuf)> {
             return Some((ytdlp, ffmpeg));
         }
     }
+    assert!(
+        std::env::var_os("FMX_REQUIRE_FFMPEG").is_none(),
+        "FMX_REQUIRE_FFMPEG is set but no yt-dlp sits beside a usable ffmpeg"
+    );
     None
 }
 
@@ -218,7 +247,7 @@ struct TinyHttp {
 
 impl TinyHttp {
     fn serve(name: &str, body: Vec<u8>) -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // DevSkim: ignore DS162092 because this test-only fixture binds a loopback download server.
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -244,7 +273,7 @@ impl TinyHttp {
             }
         });
         Self {
-            url: format!("http://127.0.0.1:{port}/{name}"),
+            url: format!("http://127.0.0.1:{port}/{name}"), // DevSkim: ignore DS162092 because this test-only fixture serves the download from loopback.
             stop,
             thread: Some(thread),
         }
