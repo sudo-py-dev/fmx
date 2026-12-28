@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/sudo-py-dev/fmx"
 
 [dependencies]
-calamine = "0.40.0"
+calamine = "0.41.0"
 # Finds the encoding of old text files, such as Hebrew ones from Windows.
 chardetng = "1.0"
 dirs = "7"
