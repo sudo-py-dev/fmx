@@ -214,6 +214,9 @@ fn main() {
             .with_drag_and_drop(true)
             .with_icon(window_icon()),
         renderer,
+        // why: egui asks for U+2007 (figure space), which no bundled font
+        // has; the tofu box and the startup warning help nobody.
+        system_font_fallback: false,
         ..Default::default()
     };
     let result = eframe::run_native(

@@ -22,12 +22,15 @@ use serde::Deserialize;
 
 use crate::externals::TOOLS_DIR;
 use crate::i18n::{tr, trf};
-use crate::net::{agent, persist_executable};
+use crate::net::{agent, check_agent, persist_executable};
 use crate::process::spawn_detached;
 
 /// The running version, from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/sudo-py-dev/fmx/releases/latest";
+/// Same releases, without the API host: some company firewalls block
+/// api.github.com while github.com downloads work fine.
+const RELEASES_ATOM: &str = "https://github.com/sudo-py-dev/fmx/releases.atom";
 const DOWNLOAD_PREFIX: &str = "https://github.com/sudo-py-dev/fmx/releases/download/";
 const RELEASES_PAGE: &str = "https://github.com/sudo-py-dev/fmx/releases";
 /// The release signing key (public half); the private half signs in CI.
@@ -322,7 +325,7 @@ fn whats_new(body: &str) -> String {
 /// Asks GitHub for the latest release; `None` means FMX is up to date.
 pub fn check() -> Result<Option<Release>, UpdateError> {
     let kind = InstallKind::detect().ok_or(UpdateError::Unsupported)?;
-    let response = agent()
+    let response = check_agent()
         .get(LATEST_RELEASE_API)
         .header("User-Agent", &format!("fmx/{VERSION}"))
         .header("Accept", "application/vnd.github+json")
@@ -330,7 +333,8 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
     let mut response = match response {
         // No published release yet: nothing newer exists.
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        other => other.map_err(network)?,
+        Err(e) => return check_without_api(kind).map_err(|_| network(e)),
+        Ok(r) => r,
     };
     let json = response
         .body_mut()
@@ -339,6 +343,61 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
         .read_to_string()
         .map_err(network)?;
     newer_release(&json, Version::current(), kind)
+}
+
+
+/// The newest tag in the releases Atom feed, e.g. `v0.7.1`.
+fn atom_latest_tag(atom: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let start = atom.find(marker)? + marker.len();
+    let tag: String = atom[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    Version::parse(&tag).map(|_| tag)
+}
+
+/// Update check over github.com only, for networks that block the API host.
+/// The asset name and URL follow the same fixed pattern the API path
+/// verifies, and the download still needs its minisign signature.
+fn check_without_api(kind: InstallKind) -> Result<Option<Release>, UpdateError> {
+    let agent = check_agent();
+    let atom = agent
+        .get(RELEASES_ATOM)
+        .header("User-Agent", &format!("fmx/{VERSION}"))
+        .call()
+        .map_err(network)?
+        .body_mut()
+        .with_config()
+        .limit(MAX_API_BYTES)
+        .read_to_string()
+        .map_err(network)?;
+    let Some(tag) = atom_latest_tag(&atom) else {
+        return Ok(None);
+    };
+    let Some(version) = Version::parse(&tag).filter(|v| *v > Version::current()) else {
+        return Ok(None);
+    };
+    let asset = kind.asset_name(version);
+    let url = format!("{DOWNLOAD_PREFIX}{tag}/{asset}");
+    let head = agent.head(&url).call().map_err(network)?;
+    let size = head
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0 && *s <= MAX_PACKAGE_BYTES)
+        .ok_or(UpdateError::BadRelease)?;
+    Ok(Some(Release {
+        version,
+        page: format!("{RELEASES_PAGE}/tag/{tag}"),
+        notes: String::new(),
+        kind,
+        signature_url: format!("{url}.minisig"),
+        url,
+        size,
+        asset,
+    }))
 }
 
 /// Checks a signature file against `key` and the comment it must carry.
@@ -885,6 +944,14 @@ mod tests {
         // No signature published: refused.
         let unsigned = api_json("v0.0.2", &[&name]);
         assert!(newer_release(&unsigned, v("0.0.1"), kind).is_err());
+    }
+
+    #[test]
+    fn atom_feed_gives_the_latest_tag() {
+        let atom = "<entry><link href=\"https://github.com/sudo-py-dev/fmx/releases/tag/v0.7.1\"/></entry>";
+        assert_eq!(atom_latest_tag(atom).as_deref(), Some("v0.7.1"));
+        assert_eq!(atom_latest_tag("<feed/>"), None);
+        assert_eq!(atom_latest_tag("/releases/tag/not-a-version"), None);
     }
 
     #[test]
