@@ -238,7 +238,7 @@ impl Toolbox {
     }
 
     /// A toolbox with the given programs, for download and helper tests.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn with_programs(programs: impl IntoIterator<Item = (External, PathBuf)>) -> Self {
         Self {
             paths: programs.into_iter().collect(),
