@@ -948,7 +948,8 @@ mod tests {
 
     #[test]
     fn atom_feed_gives_the_latest_tag() {
-        let atom = "<entry><link href=\"https://github.com/sudo-py-dev/fmx/releases/tag/v0.7.1\"/></entry>";
+        let atom =
+            "<entry><link href=\"https://github.com/sudo-py-dev/fmx/releases/tag/v0.7.1\"/></entry>";
         assert_eq!(atom_latest_tag(atom).as_deref(), Some("v0.7.1"));
         assert_eq!(atom_latest_tag("<feed/>"), None);
         assert_eq!(atom_latest_tag("/releases/tag/not-a-version"), None);
