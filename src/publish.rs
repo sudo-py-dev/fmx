@@ -81,19 +81,25 @@ fn move_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 pub fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut input = std::fs::File::open(source)?;
-    // Exclusive creation also rejects dangling links and late collisions.
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)?;
-    let copied = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
-    drop(output);
-    if copied.is_err() {
-        // This half of a file is ours: it was created above.
-        let _ = std::fs::remove_file(target);
-    }
-    copied
+    // Copy beside the destination. A concurrent publisher must not see a
+    // partial file under the final name, and a failed copy must not remove it.
+    let mut staged = tempfile::Builder::new()
+        .prefix(".fmx-publish-")
+        .tempfile_in(parent)?;
+    std::io::copy(&mut input, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    staged
+        .as_file()
+        .set_permissions(std::fs::metadata(source)?.permissions())?;
+    staged
+        .persist_noclobber(target)
+        .map(|_| ())
+        .map_err(|err| err.error)
 }
 
 #[cfg(test)]
@@ -125,5 +131,21 @@ mod tests {
         let free = dir.path().join("free");
         move_exclusive(&source, &free).unwrap();
         assert_eq!(std::fs::read(&free).unwrap(), b"new");
+    }
+
+    #[test]
+    fn exclusive_copy_publishes_the_finished_file_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("video.mp4");
+        std::fs::write(&source, b"converted").unwrap();
+        copy_exclusive(&source, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"converted");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".fmx-publish-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
