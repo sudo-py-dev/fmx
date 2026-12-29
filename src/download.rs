@@ -35,12 +35,10 @@ fn os(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
 }
 
-/// The yt-dlp arguments that download `url` into `out_dir` as `opts` asks,
-/// using our ffmpeg for merging and conversion.
 /// The yt-dlp arguments that download `url` into `output_dir` as `opts` asks,
 /// using our ffmpeg for merging and conversion. The download archive is kept
-/// in `archive_dir`, which can be the visible destination while `output_dir`
-/// is a private folder for this run.
+/// in `archive_dir`. A download run uses its private folder for both, then
+/// merges new archive lines into the destination after the files are published.
 pub fn args_into(
     url: &str,
     output_dir: &Path,
@@ -194,36 +192,7 @@ pub fn args_into(
         if opts.live_from_start {
             args.extend(os(&["--live-from-start"]));
         }
-        if opts.remember_downloads {
-            // Separate histories avoid skipping audio after downloading video,
-            // or treating a saved clip as a completed full video.
-            let range = if opts.clip {
-                format!(
-                    "{}-{}",
-                    opts.start_seconds,
-                    opts.end_seconds
-                        .map_or_else(|| "end".to_owned(), |n| n.to_string())
-                )
-            } else {
-                "full".to_owned()
-            };
-            let archive = format!(
-                ".fmx-archive-{:?}-{}-{}-{}-{}-{}.txt",
-                opts.kind,
-                if video {
-                    opts.container.ext()
-                } else {
-                    opts.audio_format.ext()
-                },
-                if video {
-                    opts.max_height.unwrap_or(0)
-                } else {
-                    0
-                },
-                range,
-                opts.split_chapters,
-                opts.remove_sponsors
-            );
+        if let Some(archive) = download_archive_name(opts) {
             args.extend([
                 "--download-archive".into(),
                 archive_dir.join(archive).into_os_string(),
@@ -576,6 +545,158 @@ fn is_archive_name(name: &str) -> bool {
     name.starts_with(".fmx-archive-") && name.ends_with(".txt")
 }
 
+/// Archive file for these download options, or `None` when downloads are not remembered.
+pub fn download_archive_name(opts: &DownloadOptions) -> Option<String> {
+    if !opts.remember_downloads {
+        return None;
+    }
+    // Separate histories avoid skipping audio after downloading video,
+    // or treating a saved clip as a completed full video.
+    let video = opts.kind == DownloadKind::Video;
+    let range = if opts.clip {
+        format!(
+            "{}-{}",
+            opts.start_seconds,
+            opts.end_seconds
+                .map_or_else(|| "end".to_owned(), |n| n.to_string())
+        )
+    } else {
+        "full".to_owned()
+    };
+    Some(format!(
+        ".fmx-archive-{:?}-{}-{}-{}-{}-{}.txt",
+        opts.kind,
+        if video {
+            opts.container.ext()
+        } else {
+            opts.audio_format.ext()
+        },
+        if video {
+            opts.max_height.unwrap_or(0)
+        } else {
+            0
+        },
+        range,
+        opts.split_chapters,
+        opts.remove_sponsors
+    ))
+}
+
+/// Copies the destination archive into this run's private folder, if one exists.
+pub fn seed_download_archive(
+    out: &Path,
+    stage: &Path,
+    opts: &DownloadOptions,
+) -> std::io::Result<()> {
+    let Some(name) = download_archive_name(opts) else {
+        return Ok(());
+    };
+    let source = out.join(&name);
+    if source.is_file() {
+        std::fs::copy(&source, stage.join(name))?;
+    }
+    Ok(())
+}
+
+/// Adds this run's archive lines to the destination archive after publication.
+pub fn commit_download_archive(
+    stage: &Path,
+    out: &Path,
+    opts: &DownloadOptions,
+) -> std::io::Result<()> {
+    let Some(name) = download_archive_name(opts) else {
+        return Ok(());
+    };
+    let staged = stage.join(&name);
+    if !staged.is_file() {
+        return Ok(());
+    }
+    let dest = out.join(&name);
+    let mut known = std::collections::HashSet::new();
+    if dest.is_file() {
+        for line in std::fs::read_to_string(&dest)?.lines() {
+            known.insert(line.to_owned());
+        }
+    }
+    let mut fresh = Vec::new();
+    for line in std::fs::read_to_string(&staged)?.lines() {
+        if known.insert(line.to_owned()) {
+            fresh.push(line.to_owned());
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&dest)?;
+    for line in fresh {
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Video ids yt-dlp skipped because they were already in the archive.
+pub fn archived_skip_ids(lines: &[String]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in lines {
+        let Some(rest) = line.trim().strip_prefix("[download] ") else {
+            continue;
+        };
+        let Some((id, tail)) = rest.split_once(": ") else {
+            continue;
+        };
+        if tail.contains("has already been recorded in the archive") && !id.is_empty() {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// Finished files already in `out` whose names carry one of `ids`.
+pub fn existing_downloads_for_ids(out: &Path, ids: &[String]) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    find_downloads_for_ids(out, ids, &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+fn find_downloads_for_ids(
+    dir: &Path,
+    ids: &[String],
+    found: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_real_dir(&entry) {
+            if name.starts_with(".fmx-download-") {
+                continue;
+            }
+            find_downloads_for_ids(&path, ids, found)?;
+            continue;
+        }
+        if is_finished_download(&path) && ids.iter().any(|id| name_has_id(&name, id)) {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn name_has_id(name: &str, id: &str) -> bool {
+    let short: String = id.chars().take(32).collect();
+    name.contains(&format!("[{id}]")) || name.contains(&format!("[{short}]"))
+}
+
 /// A finished download file: present, non-empty, and not a leftover temp name.
 pub fn is_finished_download(path: &Path) -> bool {
     let Some(name) = path.file_name() else {
@@ -638,9 +759,15 @@ fn unique_visible_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 }
 
 fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
-    // `rename` replaces an existing file on Unix. A hard link fails instead.
-    std::fs::hard_link(from, to)?;
-    std::fs::remove_file(from)
+    // Hard links are unavailable on FAT/exFAT and some network disks.
+    // `publish` then renames or copies exclusively. A successful rename
+    // already removed the source; a link or copy leaves it until here.
+    crate::publish::publish(from, to)?;
+    match std::fs::remove_file(from) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn is_real_dir(entry: &std::fs::DirEntry) -> bool {
@@ -650,19 +777,12 @@ fn is_real_dir(entry: &std::fs::DirEntry) -> bool {
 /// Renames download files whose names start with `.`, which file managers hide.
 pub fn unveil_hidden_downloads(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut renamed = Vec::new();
-    unveil_hidden_in(dir, true, &mut renamed)?;
+    unveil_hidden_in(dir, &mut renamed)?;
     Ok(renamed)
 }
 
-fn unveil_hidden_in(dir: &Path, required: bool, renamed: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if !required => {
-            let _ = err;
-            return Ok(());
-        }
-        Err(err) => return Err(err),
-    };
+fn unveil_hidden_in(dir: &Path, renamed: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let entries = std::fs::read_dir(dir)?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
@@ -672,10 +792,8 @@ fn unveil_hidden_in(dir: &Path, required: bool, renamed: &mut Vec<PathBuf>) -> s
             continue;
         }
         if is_real_dir(&entry) {
-            if name.starts_with('.') {
-                continue;
-            }
-            unveil_hidden_in(&path, false, renamed)?;
+            // yt-dlp can keep a leading dot on a playlist folder.
+            unveil_hidden_in(&path, renamed)?;
             continue;
         }
         if !name.starts_with('.') || is_archive_name(&name) || is_partial_download_name(&name) {
@@ -691,36 +809,22 @@ fn unveil_hidden_in(dir: &Path, required: bool, renamed: &mut Vec<PathBuf>) -> s
 /// Every finished file currently in `dir`, including playlist subfolders.
 pub fn collect_download_outputs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    collect_download_outputs_in(dir, true, &mut files)?;
+    collect_download_outputs_in(dir, &mut files)?;
     files.sort();
     Ok(files)
 }
 
-fn collect_download_outputs_in(
-    dir: &Path,
-    required: bool,
-    files: &mut Vec<PathBuf>,
-) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if !required => {
-            let _ = err;
-            return Ok(());
-        }
-        Err(err) => return Err(err),
-    };
-    for entry in entries {
+fn collect_download_outputs_in(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
             continue;
         }
         if is_real_dir(&entry) {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            collect_download_outputs_in(&path, false, files)?;
+            // A nested folder yt-dlp created is part of this download, even
+            // when its name starts with a dot.
+            collect_download_outputs_in(&path, files)?;
         } else if is_finished_download(&path) {
             files.push(path);
         }
@@ -750,10 +854,6 @@ fn publish_download_outputs_in(
         }
         let path = entry.path();
         if is_real_dir(&entry) {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
             publish_download_outputs_in(stage, &path, out, published)?;
             continue;
         }
@@ -773,9 +873,16 @@ fn publish_download_outputs_in(
             .unwrap_or_else(|| "download".to_owned());
         let preferred = dest_dir.join(&name);
         if preferred.exists() {
-            // The earlier file stays. This run still counts as complete.
-            published.push(preferred);
-            let _ = std::fs::remove_file(&path);
+            if is_finished_download(&preferred) {
+                // The earlier file stays. This run still counts as complete.
+                published.push(preferred);
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            // A directory or empty file keeps its name. Publish beside it.
+            let visible = unique_visible_path(&dest_dir, &name)?;
+            rename_no_clobber(&path, &visible)?;
+            published.push(visible);
             continue;
         }
         match rename_no_clobber(&path, &preferred) {
@@ -1598,6 +1705,12 @@ mod tests {
         assert!(download_was_archived(&[
             "[download] /out/clip.mp4 has already been downloaded".into()
         ]));
+        assert_eq!(
+            archived_skip_ids(&[
+                "[download] clip: clip has already been recorded in the archive".into()
+            ]),
+            vec!["clip".to_owned()]
+        );
     }
 
     #[test]
@@ -1661,6 +1774,31 @@ mod tests {
             std::fs::read(dir.path().join("_clip (1).mp4")).unwrap(),
             b"new"
         );
+    }
+
+    #[test]
+    fn publish_keeps_an_unfinished_destination_and_saves_beside_it() {
+        let stage = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        std::fs::write(stage.path().join("clip.mp4"), b"video").unwrap();
+        std::fs::write(out.path().join("clip.mp4"), b"").unwrap();
+        let published = publish_download_outputs(stage.path(), out.path()).unwrap();
+        assert_eq!(std::fs::read(out.path().join("clip.mp4")).unwrap(), b"");
+        assert_eq!(published, vec![out.path().join("clip (1).mp4")]);
+        assert_eq!(
+            std::fs::read(out.path().join("clip (1).mp4")).unwrap(),
+            b"video"
+        );
+    }
+
+    #[test]
+    fn download_scan_finds_files_in_a_dot_prefixed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join(".Mix");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("clip.mp4"), b"video").unwrap();
+        let found = collect_download_outputs(dir.path()).unwrap();
+        assert_eq!(found, vec![nested.join("clip.mp4")]);
     }
 
     #[cfg(unix)]

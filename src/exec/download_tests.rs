@@ -179,6 +179,117 @@ echo \"$dir/שלום 😀 [abc].mp4\"
 }
 
 #[test]
+fn playlist_files_in_a_dot_prefixed_folder_are_published() {
+    let script = format!(
+        "{RESOLVE_OUT}
+mkdir -p \"$dir/.Mix\"
+printf 'video' > \"$dir/.Mix/001 - Clip [abc].mp4\"
+echo \"$dir/.Mix/001 - Clip [abc].mp4\"
+"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ytdlp = write_script(dir.path(), "yt-dlp", &script);
+    let ffmpeg = write_script(dir.path(), "ffmpeg", "exit 0");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut spec = download_spec(&out);
+    spec.options.download.playlist = true;
+    let toolbox = Toolbox::with_programs([(External::YtDlp, ytdlp), (External::Ffmpeg, ffmpeg)]);
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("playlist");
+    assert!(out.join(".Mix/001 - Clip [abc].mp4").is_file());
+}
+
+#[test]
+fn remembered_download_does_not_fetch_an_existing_file_again() {
+    let script = format!(
+        "{RESOLVE_OUT}
+archive=''
+prev=''
+for arg in \"$@\"; do
+  if [[ $prev == --download-archive ]]; then archive=\"$arg\"; fi
+  prev=\"$arg\"
+done
+count=\"$(dirname \"$0\")/runs\"
+if [[ -n $archive && -f $archive ]] && grep -qx 'generic abc' \"$archive\"; then
+  echo '[download] abc: abc has already been recorded in the archive'
+  exit 0
+fi
+printf 'run\\n' >> \"$count\"
+printf 'video' > \"$dir/Clip [abc].mp4\"
+if [[ -n $archive ]]; then echo 'generic abc' >> \"$archive\"; fi
+echo \"$dir/Clip [abc].mp4\"
+"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ytdlp = write_script(dir.path(), "yt-dlp", &script);
+    let ffmpeg = write_script(dir.path(), "ffmpeg", "exit 0");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut spec = download_spec(&out);
+    spec.options.download.remember_downloads = true;
+    let toolbox = Toolbox::with_programs([(External::YtDlp, ytdlp), (External::Ffmpeg, ffmpeg)]);
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("first");
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("second");
+    let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+    assert!(out.join("Clip [abc].mp4").is_file());
+}
+
+#[test]
+fn failed_playlist_publish_does_not_archive_unpublished_items() {
+    let script = format!(
+        "{RESOLVE_OUT}
+archive=''
+prev=''
+for arg in \"$@\"; do
+  if [[ $prev == --download-archive ]]; then archive=\"$arg\"; fi
+  prev=\"$arg\"
+done
+mkdir -p \"$dir/Mix\"
+printf 'video' > \"$dir/Mix/001 - A [aaa].mp4\"
+printf 'video' > \"$dir/Mix/002 - B [bbb].mp4\"
+if [[ -f \"$(dirname \"$0\")/with-c\" ]]; then
+  printf 'video' > \"$dir/Mix/003 - C [ccc].mp4\"
+fi
+if [[ -n $archive ]]; then
+  echo 'generic aaa' >> \"$archive\"
+  echo 'generic bbb' >> \"$archive\"
+  if [[ -f \"$(dirname \"$0\")/with-c\" ]]; then echo 'generic ccc' >> \"$archive\"; fi
+fi
+"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ytdlp = write_script(dir.path(), "yt-dlp", &script);
+    let ffmpeg = write_script(dir.path(), "ffmpeg", "exit 0");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("Mix"), b"not a folder").unwrap();
+    let mut spec = download_spec(&out);
+    spec.options.download.playlist = true;
+    spec.options.download.remember_downloads = true;
+    let toolbox = Toolbox::with_programs([(External::YtDlp, ytdlp), (External::Ffmpeg, ffmpeg)]);
+    let failed = execute(&spec, &toolbox, &AtomicBool::new(false), |_| {});
+    assert!(failed.is_err(), "{failed:?}");
+    let archives: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".fmx-archive-"))
+        })
+        .collect();
+    assert!(archives.is_empty(), "{archives:?}");
+    assert!(!out.join("Mix/001 - A [aaa].mp4").exists());
+
+    std::fs::remove_file(out.join("Mix")).unwrap();
+    std::fs::write(dir.path().join("with-c"), b"1").unwrap();
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("retry");
+    assert!(out.join("Mix/001 - A [aaa].mp4").is_file());
+    assert!(out.join("Mix/002 - B [bbb].mp4").is_file());
+    assert!(out.join("Mix/003 - C [ccc].mp4").is_file());
+}
+
+#[test]
 fn playlist_files_in_a_subfolder_count_as_finished() {
     let script = format!(
         "{RESOLVE_OUT}
