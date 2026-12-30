@@ -214,6 +214,9 @@ fn main() {
             .with_drag_and_drop(true)
             .with_icon(window_icon()),
         renderer,
+        // FMX is built without egui's `system_fonts`, so nothing is looked up
+        // anyway. This only silences a line in the log at each start.
+        system_font_fallback: false,
         ..Default::default()
     };
     let result = eframe::run_native(

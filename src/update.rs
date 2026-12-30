@@ -22,12 +22,15 @@ use serde::Deserialize;
 
 use crate::externals::TOOLS_DIR;
 use crate::i18n::{tr, trf};
-use crate::net::{agent, persist_executable};
+use crate::net::{agent, check_agent, persist_executable};
 use crate::process::spawn_detached;
 
 /// The running version, from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/sudo-py-dev/fmx/releases/latest";
+/// Same releases, without the API host: some company firewalls block
+/// api.github.com while github.com downloads work fine.
+const RELEASES_ATOM: &str = "https://github.com/sudo-py-dev/fmx/releases.atom";
 const DOWNLOAD_PREFIX: &str = "https://github.com/sudo-py-dev/fmx/releases/download/";
 const RELEASES_PAGE: &str = "https://github.com/sudo-py-dev/fmx/releases";
 /// The release signing key (public half); the private half signs in CI.
@@ -322,7 +325,7 @@ fn whats_new(body: &str) -> String {
 /// Asks GitHub for the latest release; `None` means FMX is up to date.
 pub fn check() -> Result<Option<Release>, UpdateError> {
     let kind = InstallKind::detect().ok_or(UpdateError::Unsupported)?;
-    let response = agent()
+    let response = check_agent()
         .get(LATEST_RELEASE_API)
         .header("User-Agent", &format!("fmx/{VERSION}"))
         .header("Accept", "application/vnd.github+json")
@@ -330,7 +333,8 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
     let mut response = match response {
         // No published release yet: nothing newer exists.
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        other => other.map_err(network)?,
+        Err(e) => return check_without_api(kind).map_err(|_| network(e)),
+        Ok(r) => r,
     };
     let json = response
         .body_mut()
@@ -339,6 +343,78 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
         .read_to_string()
         .map_err(network)?;
     newer_release(&json, Version::current(), kind)
+}
+
+/// Whether the whole text is one `<feed>`, with or without an XML line first.
+fn is_atom_feed(text: &str) -> bool {
+    let text = text.trim();
+    let root = match text.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or("", |(_, root)| root),
+        None => text,
+    };
+    root.trim_start()
+        .strip_prefix("<feed")
+        .is_some_and(|rest| rest.starts_with([' ', '\n', '\r', '\t', '>']))
+        && text.ends_with("</feed>")
+}
+
+/// The newest release tag in the Atom feed, e.g. `v0.7.1`. The feed also lists
+/// pre-releases and the `tools-*` releases, which are no updates of FMX.
+/// `None` means there is no release yet; anything but a feed is an error.
+fn atom_latest_tag(atom: &str) -> Result<Option<(Version, String)>, UpdateError> {
+    if !is_atom_feed(atom) {
+        return Err(UpdateError::BadRelease);
+    }
+    let tags = atom.split("/releases/tag/").skip(1).filter_map(|rest| {
+        let end = rest.find(['"', '<', '\''])?;
+        let tag = &rest[..end];
+        Some((Version::parse(tag)?, tag.to_owned()))
+    });
+    Ok(tags.max_by_key(|(version, _)| *version))
+}
+
+/// Update check over github.com only, for networks that block the API host.
+/// The asset name and URL follow the same fixed pattern the API path
+/// verifies, and the download still needs its minisign signature.
+fn check_without_api(kind: InstallKind) -> Result<Option<Release>, UpdateError> {
+    let agent = check_agent();
+    let atom = agent
+        .get(RELEASES_ATOM)
+        .header("User-Agent", &format!("fmx/{VERSION}"))
+        .call()
+        .map_err(network)?
+        .body_mut()
+        .with_config()
+        .limit(MAX_API_BYTES)
+        .read_to_string()
+        .map_err(network)?;
+    let newer = atom_latest_tag(&atom)?.filter(|(version, _)| *version > Version::current());
+    let Some((version, tag)) = newer else {
+        return Ok(None);
+    };
+    let asset = kind.asset_name(version);
+    let url = format!("{DOWNLOAD_PREFIX}{tag}/{asset}");
+    let signature_url = format!("{url}.minisig");
+    // A release without its signature could not be installed.
+    agent.head(&signature_url).call().map_err(network)?;
+    let head = agent.head(&url).call().map_err(network)?;
+    let size = head
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0 && *s <= MAX_PACKAGE_BYTES)
+        .ok_or(UpdateError::BadRelease)?;
+    Ok(Some(Release {
+        version,
+        page: format!("{RELEASES_PAGE}/tag/{tag}"),
+        notes: String::new(),
+        kind,
+        signature_url,
+        url,
+        size,
+        asset,
+    }))
 }
 
 /// Checks a signature file against `key` and the comment it must carry.
@@ -885,6 +961,39 @@ mod tests {
         // No signature published: refused.
         let unsigned = api_json("v0.0.2", &[&name]);
         assert!(newer_release(&unsigned, v("0.0.1"), kind).is_err());
+    }
+
+    #[test]
+    fn atom_feed_gives_the_latest_tag() {
+        let feed = |tags: &[&str]| {
+            let entries: String = tags
+                .iter()
+                .map(|tag| format!("<entry><link href=\"{RELEASES_PAGE}/tag/{tag}\"/></entry>"))
+                .collect();
+            let feed = format!("<feed xmlns=\"http://www.w3.org/2005/Atom\">{entries}</feed>");
+            atom_latest_tag(&feed).unwrap().map(|(_, tag)| tag)
+        };
+        assert_eq!(feed(&["v0.7.1", "v0.7.0"]).as_deref(), Some("v0.7.1"));
+        // Neither a tool bundle nor a pre-release hides the newest version.
+        let mixed = ["tools-ffmpeg-9.1-ytdlp-2026.12.12", "v0.9.0-rc.1", "v0.8.0"];
+        assert_eq!(feed(&mixed).as_deref(), Some("v0.8.0"));
+        // A late fix for an old version is listed first, but is not the newest.
+        assert_eq!(feed(&["v0.7.2", "v0.8.0"]).as_deref(), Some("v0.8.0"));
+        assert_eq!(feed(&[]), None);
+        assert_eq!(feed(&["not-a-version"]), None);
+    }
+
+    #[test]
+    fn a_page_that_is_no_feed_is_an_error() {
+        // Such as the sign-in page of a hotel or company network.
+        assert!(atom_latest_tag("<html>Sign in</html>").is_err());
+        assert!(atom_latest_tag("").is_err());
+        assert!(atom_latest_tag("<html><feedback>Sign in</feedback></html>").is_err());
+        assert!(atom_latest_tag("<feedback>Sign in</feedback>").is_err());
+        // The connection broke in the middle.
+        assert!(atom_latest_tag("<feed xmlns=\"x\"><entry>").is_err());
+        let empty = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"x\">\n</feed>\n";
+        assert_eq!(atom_latest_tag(empty).unwrap(), None);
     }
 
     #[test]
