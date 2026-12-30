@@ -1,4 +1,14 @@
-# Dependency policy, checked in CI with `cargo deny check bans`.
+# Dependency policy, checked in CI with `cargo deny check advisories bans`.
+
+[advisories]
+# A known vulnerability always fails. These notices only say that a library is
+# no longer maintained, and there is no newer version to move to yet.
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: used by FMX and by the window library" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant 5: needed by AccessKit and zbus 5" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: needed by AccessKit and zbus 5" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5: belongs to zvariant 5" },
+]
 
 [bans]
 multiple-versions = "allow"
