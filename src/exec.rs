@@ -25,7 +25,10 @@ use crate::process::{self, RunError, StopMode, Watch};
 use crate::publish;
 use crate::sheet;
 
+use self::download_stage::{DownloadStage, printed_files};
+
 mod documents;
+mod download_stage;
 /// Jobs that end early, with a script standing in for ffmpeg.
 #[cfg(all(test, target_os = "linux"))]
 mod download_tests;
@@ -200,76 +203,70 @@ fn run_download(
     crate::jobs::prepare_output_dir(out, true)?;
     // Each run writes into its own folder so a parallel job's file cannot
     // count as this download, and a failed run cannot rename the user's files.
-    let stage = DownloadStage::create(out)?;
-    download::seed_download_archive(out, stage.path(), &spec.options.download)
-        .map_err(JobError::Io)?;
+    let stage = DownloadStage::open(out, url, &spec.options.download).map_err(JobError::Io)?;
+
+    let mut run = |archive: Option<&Path>, lines: &mut Vec<String>| -> Result<(), JobError> {
+        let args = download::args_into(url, stage.path(), archive, ffmpeg, &spec.options.download)
+            .map_err(|key| {
+                JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned()))
+            })?;
+        process::run(ytdlp, &args, StopMode::Kill, cancel, |line| {
+            // A long recording prints progress for hours, so it is not kept.
+            let Some(progress) = download::parse_progress(line) else {
+                lines.push(line.to_owned());
+                return;
+            };
+            if let Some(fraction) = progress.fraction {
+                on_progress(fraction);
+            }
+            on_detail(progress.detail);
+        })
+        .map_err(|e| match e {
+            RunError::Failed { .. } => JobError::DownloadFailed(e),
+            e => JobError::Run(e),
+        })
+    };
 
     let mut lines = Vec::new();
-    let mut run =
-        |opts: &crate::options::DownloadOptions, lines: &mut Vec<String>| -> Result<(), JobError> {
-            let args = download::args_into(url, stage.path(), stage.path(), ffmpeg, opts).map_err(
-                |key| JobError::Plan(crate::plan::PlanError::InvalidValue(tr(key).to_owned())),
-            )?;
-            process::run(ytdlp, &args, StopMode::Kill, cancel, |line| {
-                lines.push(line.to_owned());
-                if let Some(progress) = download::parse_progress(line) {
-                    if let Some(fraction) = progress.fraction {
-                        on_progress(fraction);
-                    }
-                    on_detail(progress.detail);
-                }
-            })
-            .map_err(|e| match e {
-                RunError::Failed { .. } => JobError::DownloadFailed(e),
-                e => JobError::Run(e),
-            })
-        };
-
-    let mut result = run(&spec.options.download, &mut lines);
-    let mut finished = download_finished(stage.path(), out, &lines)?;
+    let mut result = run(Some(&stage.archive()), &mut lines);
+    let mut finished = download_finished(&stage, &result, &lines)?;
     // The archive can skip a video whose file was later deleted. Fetch it again.
-    if result.is_ok()
-        && finished.is_empty()
-        && (spec.options.download.remember_downloads || download::download_was_archived(&lines))
-    {
-        let mut retry = spec.options.download.clone();
-        retry.remember_downloads = false;
+    let skipped = download::download_was_archived(&lines) || stage.archive().is_file();
+    if result.is_ok() && finished.is_empty() && skipped {
         lines.clear();
-        result = run(&retry, &mut lines);
-        finished = download_finished(stage.path(), out, &lines)?;
+        result = run(None, &mut lines);
+        finished = download_finished(&stage, &result, &lines)?;
     }
+    // One failed video does not make the next try fetch the others again.
+    let complete = result.is_ok() && !finished.is_empty();
+    stage.save_archive(complete).map_err(JobError::Io)?;
     result?;
     if finished.is_empty() {
         return Err(JobError::NoOutput);
     }
-    download::commit_download_archive(stage.path(), out, &spec.options.download)
-        .map_err(JobError::Io)?;
+    stage.remove();
     Ok(())
 }
 
-struct DownloadStage {
-    dir: tempfile::TempDir,
-}
-
-impl DownloadStage {
-    fn create(out: &Path) -> Result<Self, JobError> {
-        let dir = tempfile::Builder::new()
-            .prefix(".fmx-download-")
-            .tempdir_in(out)
-            .map_err(JobError::Io)?;
-        Ok(Self { dir })
+/// Moves what the run finished into the destination, and says which files are
+/// there now.
+fn download_finished(
+    stage: &DownloadStage,
+    result: &Result<(), JobError>,
+    lines: &[String],
+) -> Result<Vec<PathBuf>, JobError> {
+    let (stage, out) = (stage.path(), stage.out());
+    if matches!(result, Err(JobError::Run(RunError::Cancelled))) {
+        // Half made files can carry a finished name, so only files yt-dlp
+        // called done leave the stage. The rest waits there for the next try.
+        let done = printed_files(lines);
+        return download::publish_download_outputs(stage, out, &|path| done.contains(path))
+            .map_err(JobError::Io);
     }
-
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
-}
-
-fn download_finished(stage: &Path, out: &Path, lines: &[String]) -> Result<Vec<PathBuf>, JobError> {
     download::unveil_hidden_downloads(stage).map_err(JobError::Io)?;
     let staged = download::collect_download_outputs(stage).map_err(JobError::Io)?;
     if !staged.is_empty() {
-        return download::publish_download_outputs(stage, out).map_err(JobError::Io);
+        return download::publish_download_outputs(stage, out, &|_| true).map_err(JobError::Io);
     }
     // An archive skip leaves the earlier published file in the destination.
     let ids = download::archived_skip_ids(lines);

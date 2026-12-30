@@ -36,13 +36,12 @@ fn os(items: &[&str]) -> Vec<OsString> {
 }
 
 /// The yt-dlp arguments that download `url` into `output_dir` as `opts` asks,
-/// using our ffmpeg for merging and conversion. The download archive is kept
-/// in `archive_dir`. A download run uses its private folder for both, then
-/// merges new archive lines into the destination after the files are published.
+/// using our ffmpeg for merging and conversion. Videos listed in `archive` are
+/// skipped, and finished ones are added to it.
 pub fn args_into(
     url: &str,
     output_dir: &Path,
-    archive_dir: &Path,
+    archive: Option<&Path>,
     ffmpeg: &Path,
     opts: &DownloadOptions,
 ) -> Result<Vec<OsString>, &'static str> {
@@ -52,7 +51,6 @@ pub fn args_into(
     validate_fields(opts)?;
     let access = access_args(&opts.cookies_file)?;
     let out_dir = absolute_output_dir(output_dir)?;
-    let archive_dir = absolute_output_dir(archive_dir)?;
     let escaped_out = out_dir
         .to_str()
         .ok_or("section.output_settings")?
@@ -78,7 +76,9 @@ pub fn args_into(
         "--windows-filenames",
         // Never replace a file that is already in the folder.
         "--no-overwrites",
-        // `--print` would otherwise silence the progress lines FMX reads.
+        // `--print` would otherwise silence the lines FMX reads: the progress,
+        // and which videos the archive skipped.
+        "--no-quiet",
         "--progress",
         // Keep the download itself even though a path is printed afterwards.
         "--no-simulate",
@@ -192,11 +192,8 @@ pub fn args_into(
         if opts.live_from_start {
             args.extend(os(&["--live-from-start"]));
         }
-        if let Some(archive) = download_archive_name(opts) {
-            args.extend([
-                "--download-archive".into(),
-                archive_dir.join(archive).into_os_string(),
-            ]);
+        if let Some(archive) = archive {
+            args.extend(["--download-archive".into(), archive.into()]);
         }
     }
     args.extend(os(&[
@@ -523,6 +520,10 @@ pub fn is_partial_download_name(name: &str) -> bool {
         || is_fragment_suffix(&lower)
         || lower.contains(".fhls-")
         || is_format_fragment(&lower)
+        // ffmpeg writes `title.temp.mp4` while it merges.
+        || Path::new(&lower)
+            .file_stem()
+            .is_some_and(|stem| stem.to_string_lossy().ends_with(".temp"))
 }
 
 fn is_fragment_suffix(lower: &str) -> bool {
@@ -541,15 +542,17 @@ fn is_format_fragment(lower: &str) -> bool {
         .is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
 }
 
-fn is_archive_name(name: &str) -> bool {
+/// Starts the name of the private folder a download writes into. Not hidden:
+/// what a stopped download leaves in it can be large, and people must see it
+/// to delete it.
+pub const STAGE_PREFIX: &str = "fmx-unfinished-";
+
+pub fn is_archive_name(name: &str) -> bool {
     name.starts_with(".fmx-archive-") && name.ends_with(".txt")
 }
 
-/// Archive file for these download options, or `None` when downloads are not remembered.
-pub fn download_archive_name(opts: &DownloadOptions) -> Option<String> {
-    if !opts.remember_downloads {
-        return None;
-    }
+/// The archive file for these download options.
+pub fn archive_name(opts: &DownloadOptions) -> String {
     // Separate histories avoid skipping audio after downloading video,
     // or treating a saved clip as a completed full video.
     let video = opts.kind == DownloadKind::Video;
@@ -563,7 +566,7 @@ pub fn download_archive_name(opts: &DownloadOptions) -> Option<String> {
     } else {
         "full".to_owned()
     };
-    Some(format!(
+    format!(
         ".fmx-archive-{:?}-{}-{}-{}-{}-{}.txt",
         opts.kind,
         if video {
@@ -579,49 +582,29 @@ pub fn download_archive_name(opts: &DownloadOptions) -> Option<String> {
         range,
         opts.split_chapters,
         opts.remove_sponsors
-    ))
+    )
 }
 
-/// Copies the destination archive into this run's private folder, if one exists.
-pub fn seed_download_archive(
-    out: &Path,
-    stage: &Path,
-    opts: &DownloadOptions,
-) -> std::io::Result<()> {
-    let Some(name) = download_archive_name(opts) else {
-        return Ok(());
-    };
-    let source = out.join(&name);
-    if source.is_file() {
-        std::fs::copy(&source, stage.join(name))?;
-    }
-    Ok(())
+/// Lists what an unfinished download already saved, until it is complete.
+pub fn unfinished_archive_name(key: &str) -> String {
+    format!(".fmx-archive-unfinished-{key}.txt")
 }
 
-/// Adds this run's archive lines to the destination archive after publication.
-pub fn commit_download_archive(
-    stage: &Path,
-    out: &Path,
-    opts: &DownloadOptions,
-) -> std::io::Result<()> {
-    let Some(name) = download_archive_name(opts) else {
-        return Ok(());
-    };
-    let staged = stage.join(&name);
-    if !staged.is_file() {
+/// Adds the lines of the archive `from` that `wanted` picks to the archive
+/// `to`, leaving out the ones it has.
+pub fn merge_archive(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> std::io::Result<()> {
+    if !from.is_file() {
         return Ok(());
     }
-    let dest = out.join(&name);
     let mut known = std::collections::HashSet::new();
-    if dest.is_file() {
-        for line in std::fs::read_to_string(&dest)?.lines() {
-            known.insert(line.to_owned());
-        }
+    if to.is_file() {
+        known.extend(std::fs::read_to_string(to)?.lines().map(str::to_owned));
     }
-    let mut fresh = Vec::new();
-    for line in std::fs::read_to_string(&staged)?.lines() {
-        if known.insert(line.to_owned()) {
-            fresh.push(line.to_owned());
+    let mut fresh = String::new();
+    for line in std::fs::read_to_string(from)?.lines() {
+        if wanted(line) && known.insert(line.to_owned()) {
+            fresh.push_str(line);
+            fresh.push('\n');
         }
     }
     if fresh.is_empty() {
@@ -630,11 +613,8 @@ pub fn commit_download_archive(
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&dest)?;
-    for line in fresh {
-        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())?;
-    }
-    Ok(())
+        .open(to)?;
+    std::io::Write::write_all(&mut file, fresh.as_bytes())
 }
 
 /// Video ids yt-dlp skipped because they were already in the archive.
@@ -660,16 +640,23 @@ pub fn existing_downloads_for_ids(out: &Path, ids: &[String]) -> std::io::Result
     if ids.is_empty() {
         return Ok(found);
     }
-    find_downloads_for_ids(out, ids, &mut found)?;
+    find_finished(out, &mut |path, name| {
+        if ids.iter().any(|id| name_has_id(name, id)) {
+            found.push(path);
+        }
+    })?;
     found.sort();
     Ok(found)
 }
 
-fn find_downloads_for_ids(
-    dir: &Path,
-    ids: &[String],
-    found: &mut Vec<PathBuf>,
-) -> std::io::Result<()> {
+/// The names of all finished files in `out` and its folders.
+pub fn finished_names(out: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    find_finished(out, &mut |_, name| names.push(name.to_owned()))?;
+    Ok(names)
+}
+
+fn find_finished(dir: &Path, found: &mut dyn FnMut(PathBuf, &str)) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
@@ -679,20 +666,19 @@ fn find_downloads_for_ids(
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if is_real_dir(&entry) {
-            if name.starts_with(".fmx-download-") {
-                continue;
+            if !name.starts_with(STAGE_PREFIX) {
+                // Another folder of the person's that cannot be read is no
+                // reason to fail.
+                let _ = find_finished(&path, found);
             }
-            find_downloads_for_ids(&path, ids, found)?;
-            continue;
-        }
-        if is_finished_download(&path) && ids.iter().any(|id| name_has_id(&name, id)) {
-            found.push(path);
+        } else if is_finished_download(&path) {
+            found(path, &name);
         }
     }
     Ok(())
 }
 
-fn name_has_id(name: &str, id: &str) -> bool {
+pub fn name_has_id(name: &str, id: &str) -> bool {
     let short: String = id.chars().take(32).collect();
     name.contains(&format!("[{id}]")) || name.contains(&format!("[{short}]"))
 }
@@ -832,11 +818,15 @@ fn collect_download_outputs_in(dir: &Path, files: &mut Vec<PathBuf>) -> std::io:
     Ok(())
 }
 
-/// Moves finished files from a private download folder into `out`.
-/// An existing destination is kept, matching `--no-overwrites`.
-pub fn publish_download_outputs(stage: &Path, out: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// Moves the finished files that `ready` picks from a private download folder
+/// into `out`. An existing destination is kept, matching `--no-overwrites`.
+pub fn publish_download_outputs(
+    stage: &Path,
+    out: &Path,
+    ready: &dyn Fn(&Path) -> bool,
+) -> std::io::Result<Vec<PathBuf>> {
     let mut published = Vec::new();
-    publish_download_outputs_in(stage, stage, out, &mut published)?;
+    publish_download_outputs_in(stage, stage, out, ready, &mut published)?;
     published.sort();
     Ok(published)
 }
@@ -845,6 +835,7 @@ fn publish_download_outputs_in(
     stage: &Path,
     dir: &Path,
     out: &Path,
+    ready: &dyn Fn(&Path) -> bool,
     published: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
@@ -854,10 +845,10 @@ fn publish_download_outputs_in(
         }
         let path = entry.path();
         if is_real_dir(&entry) {
-            publish_download_outputs_in(stage, &path, out, published)?;
+            publish_download_outputs_in(stage, &path, out, ready, published)?;
             continue;
         }
-        if !is_finished_download(&path) {
+        if !is_finished_download(&path) || !ready(&path) {
             continue;
         }
         let relative = path.strip_prefix(stage).unwrap_or(path.as_path());
@@ -1372,7 +1363,7 @@ mod tests {
                 args_into(
                     url,
                     Path::new("/o"),
-                    Path::new("/o"),
+                    None,
                     Path::new("/ffmpeg"),
                     &DownloadOptions::default()
                 ),
@@ -1387,7 +1378,10 @@ mod tests {
         ffmpeg: &Path,
         opts: &DownloadOptions,
     ) -> Result<Vec<OsString>, &'static str> {
-        args_into(url, out_dir, out_dir, ffmpeg, opts)
+        let archive = opts
+            .remember_downloads
+            .then(|| out_dir.join(archive_name(opts)));
+        args_into(url, out_dir, archive.as_deref(), ffmpeg, opts)
     }
 
     fn text(args: &[OsString]) -> String {
@@ -1399,9 +1393,8 @@ mod tests {
 
     fn build(opts: &DownloadOptions) -> String {
         text(
-            &args_into(
+            &args(
                 "https://e.com/v",
-                Path::new("/o"),
                 Path::new("/o"),
                 Path::new("/usr/bin/ffmpeg"),
                 opts,
@@ -1662,7 +1655,7 @@ mod tests {
         assert!(t.contains("--windows-filenames"));
         assert!(!t.contains("--trim-filenames"));
         assert!(t.contains("--no-overwrites"));
-        assert!(t.contains("--progress"));
+        assert!(t.contains("--no-quiet --progress"));
         assert!(t.contains("--no-simulate"));
         assert!(t.contains("--print after_move:filepath"));
         assert!(t.contains("%(title).120B [%(id).32B].%(ext)s"), "{t}");
@@ -1690,6 +1683,7 @@ mod tests {
             "clip.f140.m4a",
             "clip.ytdl",
             "clip.temp",
+            "clip.temp.mp4",
             "clip.mp4.part-Frag1",
             "clip.f137.mp4.part-Frag1",
         ] {
@@ -1782,7 +1776,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         std::fs::write(stage.path().join("clip.mp4"), b"video").unwrap();
         std::fs::write(out.path().join("clip.mp4"), b"").unwrap();
-        let published = publish_download_outputs(stage.path(), out.path()).unwrap();
+        let published = publish_download_outputs(stage.path(), out.path(), &|_| true).unwrap();
         assert_eq!(std::fs::read(out.path().join("clip.mp4")).unwrap(), b"");
         assert_eq!(published, vec![out.path().join("clip (1).mp4")]);
         assert_eq!(

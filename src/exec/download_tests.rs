@@ -328,6 +328,157 @@ exit 0
     assert!(matches!(result, Err(JobError::NoOutput)), "{result:?}");
 }
 
+/// Everything in `dir`, folders included.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn script_job(script: &str) -> (tempfile::TempDir, JobSpec, Toolbox) {
+    let dir = tempfile::tempdir().unwrap();
+    let ytdlp = write_script(dir.path(), "yt-dlp", script);
+    let ffmpeg = write_script(dir.path(), "ffmpeg", "exit 0");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let toolbox = Toolbox::with_programs([(External::YtDlp, ytdlp), (External::Ffmpeg, ffmpeg)]);
+    let spec = download_spec(&out);
+    (dir, spec, toolbox)
+}
+
+fn run_and_stop(spec: &JobSpec, toolbox: &Toolbox, ready: &Path) -> Result<(), JobError> {
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !ready.exists() && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Relaxed);
+        });
+        execute(spec, toolbox, &cancel, |_| {})
+    })
+}
+
+#[test]
+fn a_stopped_download_goes_on_where_it_stopped() {
+    let (dir, mut spec, toolbox) = script_job(&format!(
+        "{RESOLVE_OUT}
+part=\"$dir/Clip [abc].mp4.part\"
+if [[ -f $part ]]; then
+  printf 'second' >> \"$part\"
+  mv \"$part\" \"$dir/Clip [abc].mp4\"
+  echo \"$dir/Clip [abc].mp4\"
+  exit 0
+fi
+printf 'first ' > \"$part\"
+printf 'half' > \"$dir/Other [def].temp.mp4\"
+printf 'half' > \"$dir/Sound [ghi].m4a\"
+touch \"$(dirname \"$0\")/ready\"
+exec sleep 30
+"
+    ));
+    let out = dir.path().join("out");
+    let stopped = run_and_stop(&spec, &toolbox, &dir.path().join("ready"));
+    assert!(stopped.is_err_and(|e| e.is_cancelled()));
+    // Nothing half made is passed off as finished.
+    let left = names(&out);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(download::STAGE_PREFIX), "{left:?}");
+
+    // A new speed limit is no reason to start again.
+    spec.options.download.rate_limit_kbps = Some(500);
+    execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("second try");
+    assert_eq!(
+        std::fs::read(out.join("Clip [abc].mp4")).unwrap(),
+        b"first second"
+    );
+    assert!(
+        !names(&out)
+            .iter()
+            .any(|n| n.starts_with(download::STAGE_PREFIX))
+    );
+}
+
+/// A playlist of two videos, and a third that fails while `broken` exists.
+/// Notes each video it fetches in `fetched`.
+const PLAYLIST: &str = r#"
+here=$(dirname "$0"); archive=''; out=''; prev=''
+for arg in "$@"; do
+  [[ $prev == --download-archive ]] && archive="$arg"
+  [[ $prev == -o && -z $out ]] && out="$arg"
+  prev="$arg"
+done
+dir="$(dirname "$(dirname "$out")")/Mix"; mkdir -p "$dir"
+for id in aaa bbb ccc; do
+  if [[ -f $archive ]] && grep -qx "generic $id" "$archive"; then
+    echo "[download] $id: $id has already been recorded in the archive"; continue
+  fi
+  [[ $id == ccc && -f $here/broken ]] && continue
+  echo "$id" >> "$here/fetched"
+  echo video > "$dir/$id [$id].mp4"; echo "$dir/$id [$id].mp4"
+  [[ -n $archive ]] && echo "generic $id" >> "$archive"
+done
+[[ -f $here/broken ]] && { echo "ERROR: private video" >&2; exit 1; }
+exit 0
+"#;
+
+#[test]
+fn a_playlist_with_a_failed_video_fetches_only_what_is_missing() {
+    for remember in [false, true] {
+        let (dir, mut spec, toolbox) = script_job(PLAYLIST);
+        spec.options.download.playlist = true;
+        spec.options.download.remember_downloads = remember;
+        let (out, broken) = (dir.path().join("out"), dir.path().join("broken"));
+        let fetched = || std::fs::read_to_string(dir.path().join("fetched")).unwrap();
+        std::fs::write(&broken, "").unwrap();
+        for _ in 0..2 {
+            let result = execute(&spec, &toolbox, &AtomicBool::new(false), |_| {});
+            assert!(
+                matches!(result, Err(JobError::DownloadFailed(_))),
+                "{result:?}"
+            );
+            assert_eq!(fetched(), "aaa\nbbb\n", "remember: {remember}");
+        }
+        assert!(
+            !names(&out)
+                .iter()
+                .any(|n| n.starts_with(download::STAGE_PREFIX))
+        );
+
+        // A file the person deleted comes back, unless they asked to remember.
+        std::fs::remove_file(out.join("Mix/aaa [aaa].mp4")).unwrap();
+        std::fs::remove_file(&broken).unwrap();
+        execute(&spec, &toolbox, &AtomicBool::new(false), |_| {}).expect("all there");
+        let last = if remember { "ccc\n" } else { "aaa\nccc\n" };
+        assert_eq!(fetched(), format!("aaa\nbbb\n{last}"));
+        // Only "remember downloads" leaves a list behind.
+        assert_eq!(
+            names(&out).len(),
+            if remember { 2 } else { 1 },
+            "{:?}",
+            names(&out)
+        );
+    }
+}
+
+#[test]
+fn two_runs_of_one_download_do_not_share_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = crate::options::DownloadOptions::default();
+    let open = || DownloadStage::open(dir.path(), "https://example.com/v", &opts).unwrap();
+    let (first, second) = (open(), open());
+    assert_ne!(first.path(), second.path());
+    std::fs::write(first.path().join("clip.mp4.part"), "half").unwrap();
+    let kept = first.path().to_path_buf();
+    drop((first, second));
+    assert_eq!(names(dir.path()).len(), 1);
+    assert_eq!(open().path(), kept);
+}
+
 fn bundled_download_tools() -> Option<(PathBuf, PathBuf)> {
     let mut roots = Vec::new();
     if let Some(ffmpeg) = std::env::var_os("FMX_FFMPEG") {
@@ -352,6 +503,8 @@ fn bundled_download_tools() -> Option<(PathBuf, PathBuf)> {
 
 struct TinyHttp {
     url: String,
+    /// How many requests came in.
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     stop: std::sync::Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -363,12 +516,15 @@ impl TinyHttp {
         let port = listener.local_addr().unwrap().port();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let mut buf = [0u8; 1024];
                         let _ = std::io::Read::read(&mut stream, &mut buf);
+                        count.fetch_add(1, Ordering::Relaxed);
                         let header = format!(
                             "HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
@@ -385,6 +541,7 @@ impl TinyHttp {
         });
         Self {
             url: format!("http://127.0.0.1:{port}/{name}"), // DevSkim: ignore DS162092 because this test-only fixture serves the download from loopback.
+            asked,
             stop,
             thread: Some(thread),
         }
@@ -511,6 +668,33 @@ fn real_ytdlp_redownload_keeps_the_existing_file() {
         })
         .count();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn real_ytdlp_remembers_a_file_that_is_still_there() {
+    let Some((ytdlp, ffmpeg)) = bundled_download_tools() else {
+        return;
+    };
+    let server = TinyHttp::serve("clip.mp4", tiny_mp4(&ffmpeg));
+    let dir = tempfile::tempdir().unwrap();
+    let asked = || server.asked.swap(0, Ordering::Relaxed);
+    let again = || {
+        real_download(
+            &server.url,
+            dir.path(),
+            ytdlp.clone(),
+            ffmpeg.clone(),
+            |spec| {
+                spec.options.download.remember_downloads = true;
+            },
+        )
+        .expect("download");
+        asked()
+    };
+    let first = again();
+    let second = again();
+    // Looking at the link still takes requests, but the file is not fetched.
+    assert!(second < first, "first {first}, second {second}");
 }
 
 #[test]
