@@ -2,14 +2,14 @@
 
 ### Downloads
 - FMX says a download is done only when the finished file is really there.
-- A remembered download is fetched again when its file was deleted.
+- A remembered video is fetched again when you deleted its file. In a playlist, deleted videos stay away while others are still there.
 - Videos with a very long name, or a name that starts with a dot, no longer fail or disappear.
 - Unfinished pieces wait in one folder, `fmx-unfinished-…`, until you try the download again.
 
 ### Saving
 - **Same folder** goes back from your own folder to the folder of the original files.
-- With files from several folders, FMX says that each result is saved beside its original.
-- CDs and DVDs are saved in your Music and Videos folders when you choose no other folder.
+- With files from several folders and no folder chosen, FMX says that each result is saved beside its original.
+- With no folder chosen, CDs are saved in your Music folder and DVDs in Videos, or in your home folder if those do not exist.
 - A missing or read-only folder gives a clear message.
 
 ### Faster and safer
