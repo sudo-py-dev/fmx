@@ -193,7 +193,10 @@ pub fn args_into(
             args.extend(os(&["--live-from-start"]));
         }
         if let Some(archive) = archive {
-            args.extend(["--download-archive".into(), archive.into()]);
+            args.extend([
+                "--download-archive".into(),
+                absolute_output_dir(archive)?.into_os_string(),
+            ]);
         }
     }
     args.extend(os(&[
