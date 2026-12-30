@@ -281,3 +281,22 @@ fn old_hebrew_subtitles_stay_readable() {
     bench.go(Tool::ToVideo(VideoFormat::Mp4), &[&files[0]], &opts);
     bench.finish();
 }
+
+#[test]
+fn phone_photos_open_with_the_exact_pixels_ffmpeg_sees() {
+    let Some(bench) = Bench::new() else {
+        return;
+    };
+    for depth in ["yuv420p", "yuv420p10le"] {
+        let still = ["-frames:v", "1", "-pix_fmt", depth, "-c:v", "libaom-av1"];
+        let photo = bench.make(&format!("{depth}.avif"), &[&VIDEO, &still]);
+        let plain = bench.make(
+            &format!("{depth}.png"),
+            &[&["-i", photo.to_str().unwrap()], &["-frames:v", "1"]],
+        );
+        let opened = crate::imaging::collage_photo(&photo, Some(bench.ffmpeg())).unwrap();
+        // This function also fits the picture into 640 x 640.
+        let plain = image::open(plain).unwrap().thumbnail(640, 640);
+        assert!(opened == plain, "{depth}");
+    }
+}
