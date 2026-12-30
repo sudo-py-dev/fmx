@@ -345,11 +345,24 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
     newer_release(&json, Version::current(), kind)
 }
 
+/// Whether the whole text is one `<feed>`, with or without an XML line first.
+fn is_atom_feed(text: &str) -> bool {
+    let text = text.trim();
+    let root = match text.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or("", |(_, root)| root),
+        None => text,
+    };
+    root.trim_start()
+        .strip_prefix("<feed")
+        .is_some_and(|rest| rest.starts_with([' ', '\n', '\r', '\t', '>']))
+        && text.ends_with("</feed>")
+}
+
 /// The newest release tag in the Atom feed, e.g. `v0.7.1`. The feed also lists
 /// pre-releases and the `tools-*` releases, which are no updates of FMX.
 /// `None` means there is no release yet; anything but a feed is an error.
 fn atom_latest_tag(atom: &str) -> Result<Option<(Version, String)>, UpdateError> {
-    if !atom.contains("<feed") {
+    if !is_atom_feed(atom) {
         return Err(UpdateError::BadRelease);
     }
     let tags = atom.split("/releases/tag/").skip(1).filter_map(|rest| {
@@ -975,6 +988,12 @@ mod tests {
         // Such as the sign-in page of a hotel or company network.
         assert!(atom_latest_tag("<html>Sign in</html>").is_err());
         assert!(atom_latest_tag("").is_err());
+        assert!(atom_latest_tag("<html><feedback>Sign in</feedback></html>").is_err());
+        assert!(atom_latest_tag("<feedback>Sign in</feedback>").is_err());
+        // The connection broke in the middle.
+        assert!(atom_latest_tag("<feed xmlns=\"x\"><entry>").is_err());
+        let empty = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"x\">\n</feed>\n";
+        assert_eq!(atom_latest_tag(empty).unwrap(), None);
     }
 
     #[test]
