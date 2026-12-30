@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{InputArity, Tool};
+use crate::catalog::{InputArity, InputKind, Tool};
 use crate::cso::CsoError;
 use crate::docs;
 use crate::externals::External;
@@ -89,6 +89,10 @@ pub enum JobError {
     SubtitleMatchMissing(PathBuf),
     SubtitleMatchAmbiguous(PathBuf),
     NoOutput,
+    /// The destination folder is gone, so the finished file has nowhere to go.
+    OutputMissing(PathBuf),
+    /// The destination folder cannot be written to.
+    OutputUnwritable(PathBuf),
     /// The screen recorder could not start; the message says why.
     Recorder(String),
     /// A recording ended early, and what it had by then was saved.
@@ -132,6 +136,13 @@ impl fmt::Display for JobError {
                 &[("file", &path.display())],
             )),
             Self::NoOutput => f.write_str(tr("error.no_output")),
+            Self::OutputMissing(path) => {
+                f.write_str(&trf("error.output_missing", &[("folder", &path.display())]))
+            }
+            Self::OutputUnwritable(path) => f.write_str(&trf(
+                "error.output_unwritable",
+                &[("folder", &path.display())],
+            )),
             Self::Recorder(e) => f.write_str(e),
             Self::RecordingCut(e) => write!(f, "{}\n{e}", tr("error.recording_cut")),
             Self::TracksFailed(tracks) => {
@@ -399,17 +410,87 @@ fn default_dir(named: Option<PathBuf>, usual: &str) -> PathBuf {
     if preferred.is_dir() { preferred } else { home }
 }
 
+/// The usual folder name for a tool with no source file. This does not touch
+/// the filesystem, so the ready screen can classify a tool while drawing.
+pub fn default_output_folder_name(tool: Tool) -> Option<&'static str> {
+    Some(match tool {
+        Tool::Download => "Downloads",
+        Tool::Screenshot => "Pictures",
+        Tool::Record | Tool::DiscToIso => "Videos",
+        Tool::RecordAudio | Tool::CdToAudio => "Music",
+        _ => return None,
+    })
+}
+
 /// The folder a tool with no source file saves to when no output folder is
 /// set, or `None` when the tool saves beside its source files.
 pub fn default_output_dir(tool: Tool) -> Option<PathBuf> {
-    let (named, usual) = match tool {
-        Tool::Download => (dirs::download_dir(), "Downloads"),
-        Tool::Screenshot => (dirs::picture_dir(), "Pictures"),
-        Tool::Record => (dirs::video_dir(), "Videos"),
-        Tool::RecordAudio => (dirs::audio_dir(), "Music"),
+    let usual = default_output_folder_name(tool)?;
+    let named = match tool {
+        Tool::Download => dirs::download_dir(),
+        Tool::Screenshot => dirs::picture_dir(),
+        Tool::Record | Tool::DiscToIso => dirs::video_dir(),
+        Tool::RecordAudio | Tool::CdToAudio => dirs::audio_dir(),
         _ => return None,
     };
     Some(default_dir(named, usual))
+}
+
+/// Whether this tool writes beside a local source file when no folder is chosen.
+pub fn saves_beside_source(tool: Tool) -> bool {
+    default_output_folder_name(tool).is_none() && tool.input_kind() != InputKind::Device
+}
+
+/// The folder one job writes into: the chosen folder, the tool's default
+/// folder, or the source file's own folder.
+pub fn job_output_dir(
+    tool: Tool,
+    output_dir: Option<&Path>,
+    first_input: Option<&Path>,
+) -> Result<PathBuf, JobError> {
+    if let Some(dir) = output_dir {
+        return Ok(dir.to_path_buf());
+    }
+    if let Some(dir) = default_output_dir(tool) {
+        return Ok(dir);
+    }
+    let input = first_input.ok_or_else(|| JobError::OutputMissing(PathBuf::from(".")))?;
+    let absolute = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
+    let input = absolute.as_path();
+    let parent = input
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| JobError::OutputMissing(input.to_path_buf()))?;
+    if !parent.is_dir() {
+        return Err(JobError::OutputMissing(parent.to_path_buf()));
+    }
+    Ok(parent.to_path_buf())
+}
+
+/// Makes sure `dir` can receive finished files. A chosen folder is created
+/// when it is missing; a source folder must already exist.
+pub fn prepare_output_dir(dir: &Path, create_missing: bool) -> Result<(), JobError> {
+    if dir.as_os_str().is_empty() {
+        return Err(JobError::OutputMissing(dir.to_path_buf()));
+    }
+    if !dir.exists() {
+        if create_missing {
+            std::fs::create_dir_all(dir)
+                .map_err(|_| JobError::OutputUnwritable(dir.to_path_buf()))?;
+        } else {
+            return Err(JobError::OutputMissing(dir.to_path_buf()));
+        }
+    }
+    if !dir.is_dir() {
+        return Err(JobError::OutputMissing(dir.to_path_buf()));
+    }
+    match tempfile::Builder::new()
+        .prefix(".fmx-write-")
+        .tempfile_in(dir)
+    {
+        Ok(_) => Ok(()),
+        Err(_) => Err(JobError::OutputUnwritable(dir.to_path_buf())),
+    }
 }
 
 /// What the user selected for one batch.
@@ -469,8 +550,8 @@ fn match_subtitles(files: &[PathBuf]) -> Result<Vec<PathBuf>, JobError> {
 /// home directory otherwise (or the current directory if no home is found).
 /// A download uses its destination directory directly.
 ///
-/// Returns an error for invalid options, a non-web download URL, or an invalid
-/// input count. Input groups without a usable output directory are omitted.
+/// Returns an error for invalid options, a non-web download URL, an invalid
+/// input count, or a destination folder that is missing or not writable.
 pub fn plan_jobs(
     sel: &Selection<'_>,
     claimed: &mut HashSet<PathBuf>,
@@ -487,17 +568,19 @@ pub fn plan_jobs(
         output,
         options: sel.options.clone(),
     };
-    // Only tools without a source file have a folder of their own.
-    let dir = sel.output_dir.map(Path::to_path_buf);
-    let dir = dir.or_else(|| default_output_dir(tool)).unwrap_or_default();
     match tool {
         Tool::Download => {
+            // Only tools without a source file have a folder of their own.
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
             if !docs::is_web_url(sel.url) {
                 return Err(JobError::BadUrl);
             }
+            prepare_output_dir(&dir, true)?;
             return Ok(vec![spec(Vec::new(), Some(sel.url.trim().to_owned()), dir)]);
         }
         Tool::Screenshot => {
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
+            prepare_output_dir(&dir, true)?;
             let output = allocate_output(
                 &dir,
                 &capture_stem("screenshot", &jiff::ZonedDateTime::now()),
@@ -509,6 +592,8 @@ pub fn plan_jobs(
             return Ok(vec![spec(Vec::new(), None, output)]);
         }
         Tool::Record | Tool::RecordAudio => {
+            let dir = job_output_dir(tool, sel.output_dir, None)?;
+            prepare_output_dir(&dir, true)?;
             let audio = sel.tool == Tool::RecordAudio;
             let output = allocate_output(
                 &dir,
@@ -557,39 +642,37 @@ pub fn plan_jobs(
         None
     };
     let mut allocator = OutputAllocator::new(claimed);
-    Ok(groups
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, inputs)| {
-            let first = inputs.first()?;
-            let dir = sel
-                .output_dir
-                .map(Path::to_path_buf)
-                .or_else(|| first.parent().map(Path::to_path_buf))?;
-            let stem = match first.file_stem() {
-                Some(s) => s.to_string_lossy().into_owned(),
-                // Devices and roots such as `/dev/cdrom` or `/` have no usable stem.
-                None => "disc".to_owned(),
-            };
-            let ext = match output_kind(tool, Some(first), sel.options) {
-                OutputKind::File(ext) => Some(ext),
-                OutputKind::Dir | OutputKind::Into => None,
-                OutputKind::None => return None,
-            };
-            let tag = format!(
-                "{}{}",
-                suffix(tool),
-                options::sanitize_name_tag(&sel.options.name_tag)
-            );
-            let output = allocator.allocate(&dir, &stem, &tag, ext, Path::exists);
-            let mut job = spec(inputs, None, output);
-            if let Some(subtitles) = &subtitles {
-                job.options.edit.subtitle = Some(subtitles[index].clone());
-                job.options.edit.match_subtitles = false;
-            }
-            Some(job)
-        })
-        .collect())
+    let mut jobs = Vec::with_capacity(groups.len());
+    for (index, inputs) in groups.into_iter().enumerate() {
+        let first = inputs
+            .first()
+            .ok_or(PlanError::WrongInputCount { needed: 1, got: 0 })?;
+        let dir = job_output_dir(tool, sel.output_dir, Some(first))?;
+        prepare_output_dir(&dir, sel.output_dir.is_some())?;
+        let stem = match first.file_stem() {
+            Some(s) => s.to_string_lossy().into_owned(),
+            // Devices and roots such as `/dev/cdrom` or `/` have no usable stem.
+            None => "disc".to_owned(),
+        };
+        let ext = match output_kind(tool, Some(first), sel.options) {
+            OutputKind::File(ext) => Some(ext),
+            OutputKind::Dir | OutputKind::Into => None,
+            OutputKind::None => continue,
+        };
+        let tag = format!(
+            "{}{}",
+            suffix(tool),
+            options::sanitize_name_tag(&sel.options.name_tag)
+        );
+        let output = allocator.allocate(&dir, &stem, &tag, ext, Path::exists);
+        let mut job = spec(inputs, None, output);
+        if let Some(subtitles) = &subtitles {
+            job.options.edit.subtitle = Some(subtitles[index].clone());
+            job.options.edit.match_subtitles = false;
+        }
+        jobs.push(job);
+    }
+    Ok(jobs)
 }
 
 #[cfg(test)]
@@ -612,6 +695,15 @@ mod tests {
         }
     }
 
+    fn scratch_file(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, b"x").unwrap();
+        path
+    }
+
     /// Run by the next test with its own desktop settings.
     #[cfg(target_os = "linux")]
     #[test]
@@ -622,6 +714,8 @@ mod tests {
             Tool::Screenshot,
             Tool::Record,
             Tool::RecordAudio,
+            Tool::CdToAudio,
+            Tool::DiscToIso,
         ] {
             println!("[{}]", default_output_dir(tool).unwrap().display());
         }
@@ -663,8 +757,9 @@ mod tests {
             sound_format: AudioFormat::Flac,
             ..Options::default()
         };
+        let dir = tempfile::tempdir().unwrap();
         let jobs = plan_jobs(
-            &select(Tool::RecordAudio, &[], Some(Path::new("/tmp/audio")), &opts),
+            &select(Tool::RecordAudio, &[], Some(dir.path()), &opts),
             &mut HashSet::new(),
         )
         .unwrap();
@@ -836,20 +931,25 @@ mod tests {
 
     #[test]
     fn each_file_tools_make_one_job_per_file() {
-        let files = vec![PathBuf::from("/a/x.mkv"), PathBuf::from("/a/y.avi")];
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let files = vec![
+            scratch_file(src.path(), "x.mkv"),
+            scratch_file(src.path(), "y.avi"),
+        ];
         let opts = Options::default();
         let jobs = plan_jobs(
             &select(
                 Tool::ToAudio(AudioFormat::Flac),
                 &files,
-                Some(Path::new("/o")),
+                Some(out.path()),
                 &opts,
             ),
             &mut HashSet::new(),
         )
         .expect("jobs");
         assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].output, PathBuf::from("/o/x.flac"));
+        assert_eq!(jobs[0].output, out.path().join("x.flac"));
     }
 
     #[test]
@@ -917,9 +1017,13 @@ mod tests {
 
     #[test]
     fn manual_subtitle_is_shared_by_all_jobs() {
-        let videos = vec![PathBuf::from("/a/one.mp4"), PathBuf::from("/a/two.mp4")];
+        let dir = tempfile::tempdir().unwrap();
+        let videos = vec![
+            scratch_file(dir.path(), "one.mp4"),
+            scratch_file(dir.path(), "two.mp4"),
+        ];
         let mut opts = Options::default();
-        opts.edit.subtitle = Some(PathBuf::from("/subs.srt"));
+        opts.edit.subtitle = Some(dir.path().join("subs.srt"));
         let jobs = plan_jobs(
             &select(Tool::AddSubtitles, &videos, None, &opts),
             &mut HashSet::new(),
@@ -934,13 +1038,19 @@ mod tests {
 
     #[test]
     fn same_stem_inputs_get_distinct_outputs() {
-        let files = vec![PathBuf::from("/a/x.png"), PathBuf::from("/b/x.bmp")];
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let files = vec![
+            scratch_file(a.path(), "x.png"),
+            scratch_file(b.path(), "x.bmp"),
+        ];
         let opts = Options::default();
         let jobs = plan_jobs(
             &select(
                 Tool::ToImage(ImageFormat::Webp),
                 &files,
-                Some(Path::new("/nonexistent-out")),
+                Some(out.path()),
                 &opts,
             ),
             &mut HashSet::new(),
@@ -951,7 +1061,11 @@ mod tests {
 
     #[test]
     fn join_makes_one_job_and_checks_count() {
-        let files = vec![PathBuf::from("/a/1.mp4"), PathBuf::from("/a/2.mp4")];
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![
+            scratch_file(dir.path(), "1.mp4"),
+            scratch_file(dir.path(), "2.mp4"),
+        ];
         let opts = Options::default();
         let jobs = plan_jobs(
             &select(Tool::JoinVideo, &files, None, &opts),
@@ -959,9 +1073,7 @@ mod tests {
         )
         .expect("jobs");
         assert_eq!(jobs.len(), 1);
-        // Inputs are made absolute, which on Windows adds the current drive.
-        let expected = std::path::absolute("/a/1_joined.mp4").expect("absolute");
-        assert_eq!(jobs[0].output, expected);
+        assert_eq!(jobs[0].output, dir.path().join("1_joined.mp4"));
         let err = plan_jobs(
             &select(Tool::Mux, &files[..1], None, &opts),
             &mut HashSet::new(),
@@ -977,7 +1089,9 @@ mod tests {
 
     #[test]
     fn name_tag_is_appended_safely() {
-        let files = vec![PathBuf::from("/a/x.mkv")];
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let files = vec![scratch_file(src.path(), "x.mkv")];
         let opts = Options {
             name_tag: "_hd/../".into(),
             ..Options::default()
@@ -986,19 +1100,20 @@ mod tests {
             &select(
                 Tool::ToAudio(AudioFormat::Mp3),
                 &files,
-                Some(Path::new("/o")),
+                Some(out.path()),
                 &opts,
             ),
             &mut HashSet::new(),
         )
         .expect("jobs");
-        assert_eq!(jobs[0].output, PathBuf::from("/o/x_hd.mp3"));
+        assert_eq!(jobs[0].output, out.path().join("x_hd.mp3"));
     }
 
     #[test]
     fn downloads_require_web_urls() {
         let opts = Options::default();
-        let mut sel = select(Tool::Download, &[], Some(Path::new("/dl")), &opts);
+        let out = tempfile::tempdir().unwrap();
+        let mut sel = select(Tool::Download, &[], Some(out.path()), &opts);
         sel.url = "ytsearch:x";
         assert!(matches!(
             plan_jobs(&sel, &mut HashSet::new()),
@@ -1007,19 +1122,20 @@ mod tests {
         sel.url = " https://example.com/v ";
         let jobs = plan_jobs(&sel, &mut HashSet::new()).expect("jobs");
         assert_eq!(jobs[0].url.as_deref(), Some("https://example.com/v"));
-        assert_eq!(jobs[0].output, PathBuf::from("/dl"));
+        assert_eq!(jobs[0].output, out.path());
     }
 
     #[test]
     fn device_inputs_get_a_fallback_stem() {
         let files = vec![PathBuf::from("/")];
+        let out = tempfile::tempdir().unwrap();
         let opts = Options::default();
         let jobs = plan_jobs(
-            &select(Tool::CdToAudio, &files, Some(Path::new("/o")), &opts),
+            &select(Tool::CdToAudio, &files, Some(out.path()), &opts),
             &mut HashSet::new(),
         )
         .expect("jobs");
-        assert_eq!(jobs[0].output, PathBuf::from("/o/disc_tracks"));
+        assert_eq!(jobs[0].output, out.path().join("disc_tracks"));
     }
 
     #[test]
@@ -1046,7 +1162,8 @@ mod tests {
 
     #[test]
     fn specs_round_trip_through_json() {
-        let files = vec![PathBuf::from("/a/x.mkv")];
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![scratch_file(dir.path(), "x.mkv")];
         let opts = Options::default();
         let jobs = plan_jobs(
             &select(Tool::Trim, &files, None, &opts),
@@ -1102,6 +1219,150 @@ mod tests {
 
         spec.url = Some("https://example.com/video.mp4".into());
         assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn same_folder_mode_writes_beside_each_source() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let files = vec![
+            scratch_file(a.path(), "one.mkv"),
+            scratch_file(b.path(), "two.mkv"),
+        ];
+        let opts = Options::default();
+        let jobs = plan_jobs(
+            &select(Tool::ToAudio(AudioFormat::Mp3), &files, None, &opts),
+            &mut HashSet::new(),
+        )
+        .expect("jobs");
+        assert_eq!(jobs[0].output, a.path().join("one.mp3"));
+        assert_eq!(jobs[1].output, b.path().join("two.mp3"));
+        assert!(saves_beside_source(Tool::ToAudio(AudioFormat::Mp3)));
+        assert!(!saves_beside_source(Tool::Download));
+    }
+
+    #[test]
+    fn a_relative_source_name_saves_beside_the_current_folder() {
+        let dir = job_output_dir(Tool::Trim, None, Some(Path::new("clip.mkv"))).unwrap();
+        assert_eq!(dir, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn missing_inputs_keep_the_input_count_error() {
+        let opts = Options::default();
+        let err =
+            plan_jobs(&select(Tool::Trim, &[], None, &opts), &mut HashSet::new()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                JobError::Plan(PlanError::WrongInputCount { needed: 1, got: 0 })
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn same_format_conversion_never_overwrites_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = scratch_file(dir.path(), "clip.mp4");
+        let opts = Options::default();
+        let jobs = plan_jobs(
+            &select(
+                Tool::ToVideo(crate::catalog::VideoFormat::Mp4),
+                std::slice::from_ref(&input),
+                None,
+                &opts,
+            ),
+            &mut HashSet::new(),
+        )
+        .expect("jobs");
+        assert_eq!(jobs[0].output, dir.path().join("clip (1).mp4"));
+        assert_ne!(jobs[0].output, input);
+    }
+
+    #[test]
+    fn existing_output_names_get_a_numbered_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = scratch_file(dir.path(), "clip.mkv");
+        std::fs::write(dir.path().join("clip.mp3"), b"old").unwrap();
+        let opts = Options::default();
+        let jobs = plan_jobs(
+            &select(
+                Tool::ToAudio(AudioFormat::Mp3),
+                std::slice::from_ref(&input),
+                None,
+                &opts,
+            ),
+            &mut HashSet::new(),
+        )
+        .expect("jobs");
+        assert_eq!(jobs[0].output, dir.path().join("clip (1).mp3"));
+        assert_eq!(std::fs::read(dir.path().join("clip.mp3")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn missing_source_folder_is_a_clear_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone").join("clip.mkv");
+        let opts = Options::default();
+        let err = plan_jobs(
+            &select(Tool::Trim, std::slice::from_ref(&missing), None, &opts),
+            &mut HashSet::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, JobError::OutputMissing(_)), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unwritable_source_folder_is_a_clear_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let input = scratch_file(dir.path(), "clip.mkv");
+        let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(dir.path(), perms).unwrap();
+        let opts = Options::default();
+        let err = plan_jobs(
+            &select(Tool::Trim, std::slice::from_ref(&input), None, &opts),
+            &mut HashSet::new(),
+        );
+        let mut restore = std::fs::metadata(dir.path()).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(dir.path(), restore).unwrap();
+        assert!(matches!(err, Err(JobError::OutputUnwritable(_))), "{err:?}");
+    }
+
+    #[test]
+    fn downloads_fall_back_to_the_downloads_folder() {
+        let opts = Options::default();
+        let mut sel = select(Tool::Download, &[], None, &opts);
+        sel.url = "https://example.com/v";
+        let jobs = plan_jobs(&sel, &mut HashSet::new()).expect("jobs");
+        assert_eq!(jobs[0].output, default_output_dir(Tool::Download).unwrap());
+        assert!(jobs[0].output.is_dir());
+    }
+
+    #[test]
+    fn chosen_output_folder_is_created_when_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let input = scratch_file(root.path(), "clip.mkv");
+        let out = root.path().join("new-out");
+        let opts = Options::default();
+        let jobs = plan_jobs(
+            &select(Tool::Trim, std::slice::from_ref(&input), Some(&out), &opts),
+            &mut HashSet::new(),
+        )
+        .expect("jobs");
+        assert!(out.is_dir());
+        assert_eq!(jobs[0].output.parent(), Some(out.as_path()));
+    }
+
+    #[test]
+    fn disc_tools_do_not_write_beside_the_device() {
+        let dir = job_output_dir(Tool::CdToAudio, None, Some(Path::new("/dev/cdrom"))).unwrap();
+        assert_ne!(dir, PathBuf::from("/dev"));
+        assert_eq!(dir, default_output_dir(Tool::CdToAudio).unwrap());
     }
 }
 

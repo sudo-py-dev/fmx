@@ -73,7 +73,7 @@
   "hint.start": "Start processing queued jobs",
   "hint.pause": "Finish running jobs, then wait",
   "hint.stop_all": "Cancel every queued and running job",
-  "hint.output_reset": "Save outputs next to their source files",
+  "hint.output_reset": "Use the default folder for this tool",
   "hint.mux_order": "Add the video first, then the audio file.",
   "hint.stream_copy": "Fast and keeps the original quality. The cut may start or end slightly before or after the time you choose.",
   "hint.timestamp": "e.g. 1:30 or 00:01:30.5",
@@ -441,7 +441,7 @@
   "preview.timeline_hint": "Click or drag to move through the video; the arrow keys step one second.",
   "preview.summary_area": "Area {w}×{h} at {x},{y}",
   "ready.summary": "{count} jobs, saved {where}",
-  "ready.beside_source": "next to the original files",
+  "ready.beside_source": "in the same folder as the original files",
   "ready.in_folder": "in “{folder}”",
   "role.video": "Video",
   "role.audio": "Audio",
@@ -847,5 +847,10 @@
   "collage.rotate_left": "Rotate left 90°",
   "collage.undo": "Undo",
   "collage.redo": "Redo",
-  "collage.gestures": "Drag to move · Scroll to zoom · Alt + drag to swap · Double-click to reset"
+  "collage.gestures": "Drag to move · Scroll to zoom · Alt + drag to swap · Double-click to reset",
+  "action.same_folder": "Same folder",
+  "hint.output_same_folder": "Save each finished file in the same folder as its original",
+  "ready.beside_each_source": "each in the same folder as its original file",
+  "error.output_missing": "The folder “{folder}” is missing, so the finished files cannot be saved there.",
+  "error.output_unwritable": "Can't save files in “{folder}”. Choose another folder or make that one writable."
 }

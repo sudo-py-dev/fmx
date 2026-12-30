@@ -73,7 +73,7 @@
   "hint.start": "Wartende Aufträge verarbeiten",
   "hint.pause": "Laufende Aufträge beenden, dann warten",
   "hint.stop_all": "Alle wartenden und laufenden Aufträge abbrechen",
-  "hint.output_reset": "Ausgaben neben den Quelldateien speichern",
+  "hint.output_reset": "Den Standardordner für dieses Werkzeug verwenden",
   "hint.mux_order": "Zuerst das Video, dann die Audiodatei hinzufügen.",
   "hint.stream_copy": "Sofort und verlustfrei, aber der Schnitt liegt auf dem nächsten Keyframe.",
   "hint.timestamp": "z. B. 1:30 oder 00:01:30.5",
@@ -441,7 +441,7 @@
   "preview.timeline_hint": "Klicken oder ziehen, um sich durch das Video zu bewegen; die Pfeiltasten gehen eine Sekunde.",
   "preview.summary_area": "Bereich {w}×{h} bei {x},{y}",
   "ready.summary": "{count} Aufträge, gespeichert {where}",
-  "ready.beside_source": "neben den Originaldateien",
+  "ready.beside_source": "im selben Ordner wie die Originaldateien",
   "ready.in_folder": "in „{folder}“",
   "role.video": "Video",
   "role.audio": "Audio",
@@ -847,5 +847,10 @@
   "collage.rotate_left": "Um 90° nach links drehen",
   "collage.undo": "Rückgängig",
   "collage.redo": "Wiederholen",
-  "collage.gestures": "Ziehen zum Verschieben · Scrollen zum Zoomen · Alt + Ziehen zum Tauschen · Doppelklick zum Zurücksetzen"
+  "collage.gestures": "Ziehen zum Verschieben · Scrollen zum Zoomen · Alt + Ziehen zum Tauschen · Doppelklick zum Zurücksetzen",
+  "action.same_folder": "Gleicher Ordner",
+  "hint.output_same_folder": "Jede fertige Datei im selben Ordner wie das Original speichern",
+  "ready.beside_each_source": "jeweils im selben Ordner wie die Originaldatei",
+  "error.output_missing": "Der Ordner „{folder}“ fehlt, deshalb können die fertigen Dateien dort nicht gespeichert werden.",
+  "error.output_unwritable": "In „{folder}“ können keine Dateien gespeichert werden. Wählen Sie einen anderen Ordner oder erlauben Sie das Schreiben dort."
 }

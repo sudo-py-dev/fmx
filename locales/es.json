@@ -73,7 +73,7 @@
   "hint.start": "Procesar los trabajos en cola",
   "hint.pause": "Terminar los trabajos en curso y esperar",
   "hint.stop_all": "Cancelar todos los trabajos en cola y en curso",
-  "hint.output_reset": "Guardar las salidas junto a sus archivos de origen",
+  "hint.output_reset": "Usar la carpeta predeterminada de esta herramienta",
   "hint.mux_order": "Añade primero el vídeo y después el audio.",
   "hint.stream_copy": "Instantáneo y sin pérdidas, pero el corte cae en el fotograma clave más cercano.",
   "hint.timestamp": "p. ej. 1:30 o 00:01:30.5",
@@ -441,7 +441,7 @@
   "preview.timeline_hint": "Haz clic o arrastra para moverte por el vídeo; las flechas avanzan un segundo.",
   "preview.summary_area": "Zona de {w}×{h} en {x},{y}",
   "ready.summary": "{count} tareas, guardadas {where}",
-  "ready.beside_source": "junto a los archivos originales",
+  "ready.beside_source": "en la misma carpeta que los archivos originales",
   "ready.in_folder": "en «{folder}»",
   "role.video": "Vídeo",
   "role.audio": "Audio",
@@ -847,5 +847,10 @@
   "collage.rotate_left": "Girar 90° a la izquierda",
   "collage.undo": "Deshacer",
   "collage.redo": "Rehacer",
-  "collage.gestures": "Arrastrar para mover · Desplazar para ampliar · Alt + arrastrar para intercambiar · Doble clic para restablecer"
+  "collage.gestures": "Arrastrar para mover · Desplazar para ampliar · Alt + arrastrar para intercambiar · Doble clic para restablecer",
+  "action.same_folder": "Misma carpeta",
+  "hint.output_same_folder": "Guardar cada archivo terminado en la misma carpeta que el original",
+  "ready.beside_each_source": "cada uno en la misma carpeta que su archivo original",
+  "error.output_missing": "La carpeta «{folder}» no existe, así que no se pueden guardar ahí los archivos terminados.",
+  "error.output_unwritable": "No se pueden guardar archivos en «{folder}». Elige otra carpeta o permite escribir en esa."
 }

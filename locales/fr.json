@@ -73,7 +73,7 @@
   "hint.start": "Traiter les tâches en attente",
   "hint.pause": "Finir les tâches en cours puis attendre",
   "hint.stop_all": "Annuler toutes les tâches en attente et en cours",
-  "hint.output_reset": "Enregistrer les sorties à côté des fichiers source",
+  "hint.output_reset": "Utiliser le dossier par défaut de cet outil",
   "hint.mux_order": "Ajoutez d’abord la vidéo, puis l’audio.",
   "hint.stream_copy": "Instantané et sans perte, mais la coupe tombe sur l’image clé la plus proche.",
   "hint.timestamp": "ex. 1:30 ou 00:01:30.5",
@@ -441,7 +441,7 @@
   "preview.timeline_hint": "Cliquez ou faites glisser pour parcourir la vidéo ; les flèches avancent d’une seconde.",
   "preview.summary_area": "Zone {w}×{h} à {x},{y}",
   "ready.summary": "{count} tâches, enregistrées {where}",
-  "ready.beside_source": "à côté des fichiers d’origine",
+  "ready.beside_source": "dans le même dossier que les fichiers d’origine",
   "ready.in_folder": "dans « {folder} »",
   "role.video": "Vidéo",
   "role.audio": "Audio",
@@ -847,5 +847,10 @@
   "collage.rotate_left": "Pivoter de 90° vers la gauche",
   "collage.undo": "Annuler",
   "collage.redo": "Rétablir",
-  "collage.gestures": "Glisser pour déplacer · Faire défiler pour zoomer · Alt + glisser pour échanger · Double-clic pour réinitialiser"
+  "collage.gestures": "Glisser pour déplacer · Faire défiler pour zoomer · Alt + glisser pour échanger · Double-clic pour réinitialiser",
+  "action.same_folder": "Même dossier",
+  "hint.output_same_folder": "Enregistrer chaque fichier terminé dans le même dossier que l’original",
+  "ready.beside_each_source": "chacun dans le même dossier que son fichier d’origine",
+  "error.output_missing": "Le dossier « {folder} » est introuvable, les fichiers terminés ne peuvent pas y être enregistrés.",
+  "error.output_unwritable": "Impossible d’enregistrer des fichiers dans « {folder} ». Choisissez un autre dossier ou autorisez l’écriture dans celui-ci."
 }

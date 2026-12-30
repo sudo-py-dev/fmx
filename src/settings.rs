@@ -362,6 +362,20 @@ mod tests {
     }
 
     #[test]
+    fn output_folder_choice_survives_restart() {
+        let mut settings = Settings::default();
+        assert!(settings.output_dir.is_none());
+        settings.output_dir = Some(PathBuf::from("/videos/out"));
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.output_dir, settings.output_dir);
+        let same: Settings = serde_json::from_str(r#"{"output_dir":null}"#).unwrap();
+        assert!(same.output_dir.is_none());
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.output_dir.is_none());
+    }
+
+    #[test]
     fn jobs_wait_for_start_by_default() {
         // Saves from before the rename carried `auto_start: true`; it must not apply.
         let s: Settings = serde_json::from_str(r#"{"auto_start": true}"#).expect("parse");
