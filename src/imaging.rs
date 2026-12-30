@@ -120,6 +120,10 @@ fn decode_upright(
     Ok(image)
 }
 
+/// The PNG only passes through memory, so it is packed quickly instead of small.
+/// ffmpeg's defaults took most of the time of opening a phone photo.
+const FAST_PNG: [&str; 4] = ["-compression_level", "1", "-pred", "none"];
+
 /// Lets ffmpeg decode the first frame to PNG in memory.
 fn decode_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Result<DynamicImage, ImageError> {
     let mut url = std::ffi::OsString::from("file:");
@@ -128,7 +132,9 @@ fn decode_with_ffmpeg(ffmpeg: &Path, path: &Path) -> Result<DynamicImage, ImageE
         .args(["-hide_banner", "-loglevel", "error"])
         .args(["-protocol_whitelist", "file,pipe,crypto", "-i"])
         .arg(url)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png"])
+        .args(FAST_PNG)
+        .arg("-")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
