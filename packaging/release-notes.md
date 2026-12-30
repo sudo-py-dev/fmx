@@ -1,9 +1,21 @@
 ## What's new
 
-### Newer bundled tools
-- yt-dlp is now 2026.12.12, up from 2026.12.06.
-- FFmpeg and ffprobe are the newest 9.1 build, n9.1-63, up from n9.1-12.
-- Nothing else in the app changed in this version.
+### Downloads
+- FMX says a download is done only when the finished file is really there.
+- A remembered download is fetched again when its file was deleted.
+- Videos with a very long name, or a name that starts with a dot, no longer fail or disappear.
+- Unfinished pieces wait in one folder, `fmx-unfinished-…`, until you try the download again.
+
+### Saving
+- **Same folder** goes back from your own folder to the folder of the original files.
+- With files from several folders, FMX says that each result is saved beside its original.
+- CDs and DVDs are saved in your Music and Videos folders when you choose no other folder.
+- A missing or read-only folder gives a clear message.
+
+### Faster and safer
+- HEIC and AVIF photos open about four times faster.
+- FMX also finds updates on networks that block api.github.com.
+- Two security fixes in a library of the Linux version.
 
 ## Download
 
