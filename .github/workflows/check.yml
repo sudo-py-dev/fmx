@@ -90,10 +90,11 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
-          command-arguments: bans
+          command-arguments: advisories bans
 
-  # Single check for branch protection: passes only when every job above passed
-  # (or was skipped on purpose). The "main protection" ruleset requires it.
+  # Single check for branch protection: passes only when every job above ran
+  # and passed. A job that never got a runner does not count as passed.
+  # The "main protection" ruleset requires it.
   ci-ok:
     name: ci-ok
     if: always()
@@ -105,4 +106,9 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "job results: $RESULTS"
-          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::A job ended as $result. Run the failed jobs again."
+              exit 1
+            fi
+          done
