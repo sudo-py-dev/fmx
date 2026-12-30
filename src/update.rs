@@ -345,15 +345,19 @@ pub fn check() -> Result<Option<Release>, UpdateError> {
     newer_release(&json, Version::current(), kind)
 }
 
-/// The newest tag in the releases Atom feed, e.g. `v0.7.1`.
-fn atom_latest_tag(atom: &str) -> Option<String> {
-    let marker = "/releases/tag/";
-    let start = atom.find(marker)? + marker.len();
-    let tag: String = atom[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .collect();
-    Version::parse(&tag).map(|_| tag)
+/// The newest release tag in the Atom feed, e.g. `v0.7.1`. The feed also lists
+/// pre-releases and the `tools-*` releases, which are no updates of FMX.
+/// `None` means there is no release yet; anything but a feed is an error.
+fn atom_latest_tag(atom: &str) -> Result<Option<(Version, String)>, UpdateError> {
+    if !atom.contains("<feed") {
+        return Err(UpdateError::BadRelease);
+    }
+    let tags = atom.split("/releases/tag/").skip(1).filter_map(|rest| {
+        let end = rest.find(['"', '<', '\''])?;
+        let tag = &rest[..end];
+        Some((Version::parse(tag)?, tag.to_owned()))
+    });
+    Ok(tags.max_by_key(|(version, _)| *version))
 }
 
 /// Update check over github.com only, for networks that block the API host.
@@ -371,14 +375,15 @@ fn check_without_api(kind: InstallKind) -> Result<Option<Release>, UpdateError> 
         .limit(MAX_API_BYTES)
         .read_to_string()
         .map_err(network)?;
-    let Some(tag) = atom_latest_tag(&atom) else {
-        return Ok(None);
-    };
-    let Some(version) = Version::parse(&tag).filter(|v| *v > Version::current()) else {
+    let newer = atom_latest_tag(&atom)?.filter(|(version, _)| *version > Version::current());
+    let Some((version, tag)) = newer else {
         return Ok(None);
     };
     let asset = kind.asset_name(version);
     let url = format!("{DOWNLOAD_PREFIX}{tag}/{asset}");
+    let signature_url = format!("{url}.minisig");
+    // A release without its signature could not be installed.
+    agent.head(&signature_url).call().map_err(network)?;
     let head = agent.head(&url).call().map_err(network)?;
     let size = head
         .headers()
@@ -392,7 +397,7 @@ fn check_without_api(kind: InstallKind) -> Result<Option<Release>, UpdateError> 
         page: format!("{RELEASES_PAGE}/tag/{tag}"),
         notes: String::new(),
         kind,
-        signature_url: format!("{url}.minisig"),
+        signature_url,
         url,
         size,
         asset,
@@ -947,10 +952,29 @@ mod tests {
 
     #[test]
     fn atom_feed_gives_the_latest_tag() {
-        let atom = "<entry><link href=\"https://github.com/sudo-py-dev/fmx/releases/tag/v0.7.1\"/></entry>";
-        assert_eq!(atom_latest_tag(atom).as_deref(), Some("v0.7.1"));
-        assert_eq!(atom_latest_tag("<feed/>"), None);
-        assert_eq!(atom_latest_tag("/releases/tag/not-a-version"), None);
+        let feed = |tags: &[&str]| {
+            let entries: String = tags
+                .iter()
+                .map(|tag| format!("<entry><link href=\"{RELEASES_PAGE}/tag/{tag}\"/></entry>"))
+                .collect();
+            let feed = format!("<feed xmlns=\"http://www.w3.org/2005/Atom\">{entries}</feed>");
+            atom_latest_tag(&feed).unwrap().map(|(_, tag)| tag)
+        };
+        assert_eq!(feed(&["v0.7.1", "v0.7.0"]).as_deref(), Some("v0.7.1"));
+        // Neither a tool bundle nor a pre-release hides the newest version.
+        let mixed = ["tools-ffmpeg-9.1-ytdlp-2026.12.12", "v0.9.0-rc.1", "v0.8.0"];
+        assert_eq!(feed(&mixed).as_deref(), Some("v0.8.0"));
+        // A late fix for an old version is listed first, but is not the newest.
+        assert_eq!(feed(&["v0.7.2", "v0.8.0"]).as_deref(), Some("v0.8.0"));
+        assert_eq!(feed(&[]), None);
+        assert_eq!(feed(&["not-a-version"]), None);
+    }
+
+    #[test]
+    fn a_page_that_is_no_feed_is_an_error() {
+        // Such as the sign-in page of a hotel or company network.
+        assert!(atom_latest_tag("<html>Sign in</html>").is_err());
+        assert!(atom_latest_tag("").is_err());
     }
 
     #[test]
